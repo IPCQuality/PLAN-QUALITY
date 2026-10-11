@@ -1,0 +1,307 @@
+{
+  "meta": {
+    "app": "PLANING-MAKER",
+    "type": "official_history",
+    "date": "2026-10-05",
+    "shift": 2,
+    "timestamp": "2026-10-05T02:29:01.618Z",
+    "total_cqi": 14,
+    "total_machines_running": 61,
+    "total_core": 14,
+    "total_non_core": 4,
+    "total_longshift": 0,
+    "mode": "standard"
+  },
+  "special_assignments": {
+    "qc_passed": [
+      "M. Udin",
+      "Alief",
+      "Jalu",
+      "Andi",
+      "Yadi"
+    ],
+    "mil_std": "Yaya",
+    "support_fg": "Priyya"
+  },
+  "planning": [
+    {
+      "no": 1,
+      "cqi": "CQI 2",
+      "cqi_line": "-",
+      "core": [
+        "Riri"
+      ],
+      "non_core": [],
+      "longshift": [],
+      "total_manpower": 1,
+      "total_machines": 4,
+      "machines": [
+        "AST 70-16L",
+        "AST 69-16L",
+        "AST 67-16L",
+        "AST 68-16L"
+      ],
+      "machines_formatted": "AST 70-16L, AST 69-16L, AST 67-16L, AST 68-16L"
+    },
+    {
+      "no": 2,
+      "cqi": "CQI 3",
+      "cqi_line": "-",
+      "core": [
+        "Gita"
+      ],
+      "non_core": [],
+      "longshift": [],
+      "total_manpower": 1,
+      "total_machines": 4,
+      "machines": [
+        "AST 54-16L",
+        "AST 55-16L",
+        "AST 22-16L",
+        "AST 26-16L"
+      ],
+      "machines_formatted": "AST 54-16L, AST 55-16L, AST 22-16L, AST 26-16L"
+    },
+    {
+      "no": 3,
+      "cqi": "CQI 5",
+      "cqi_line": "-",
+      "core": [
+        "Angel"
+      ],
+      "non_core": [
+        "Allen"
+      ],
+      "longshift": [],
+      "total_manpower": 2,
+      "total_machines": 6,
+      "machines": [
+        "AST 29-16L",
+        "AST 8-16L",
+        "AST 10-16L",
+        "AST 12-16L",
+        "AST 28-16L",
+        "AST 65-16L"
+      ],
+      "machines_formatted": "AST 29-16L, AST 8-16L, AST 10-16L, AST 12-16L, AST 28-16L, AST 65-16L"
+    },
+    {
+      "no": 4,
+      "cqi": "CQI 7",
+      "cqi_line": "-",
+      "core": [
+        "Allyssa"
+      ],
+      "non_core": [
+        "Kirana"
+      ],
+      "longshift": [],
+      "total_manpower": 2,
+      "total_machines": 6,
+      "machines": [
+        "AST 7-16L",
+        "AST 11-16L",
+        "AST 71-16L",
+        "AST 3-16L",
+        "AST 5-16L",
+        "AST 4-16L"
+      ],
+      "machines_formatted": "AST 7-16L, AST 11-16L, AST 71-16L, AST 3-16L, AST 5-16L, AST 4-16L"
+    },
+    {
+      "no": 5,
+      "cqi": "CQI 8",
+      "cqi_line": "-",
+      "core": [
+        "Amanda"
+      ],
+      "non_core": [
+        "Dinda"
+      ],
+      "longshift": [],
+      "total_manpower": 2,
+      "total_machines": 6,
+      "machines": [
+        "AST 72-16L",
+        "AST 18-16L",
+        "AST 6-16L",
+        "AST 2-16L",
+        "AST 16-16L",
+        "AST 17-16L"
+      ],
+      "machines_formatted": "AST 72-16L, AST 18-16L, AST 6-16L, AST 2-16L, AST 16-16L, AST 17-16L"
+    },
+    {
+      "no": 6,
+      "cqi": "CQI 10",
+      "cqi_line": "-",
+      "core": [
+        "Fira"
+      ],
+      "non_core": [
+        "Litha"
+      ],
+      "longshift": [],
+      "total_manpower": 2,
+      "total_machines": 6,
+      "machines": [
+        "AST 63-16L",
+        "AST 15-16L",
+        "AST 19-16L",
+        "AST 20-16L",
+        "AST 21-16L",
+        "AST 33-16L"
+      ],
+      "machines_formatted": "AST 63-16L, AST 15-16L, AST 19-16L, AST 20-16L, AST 21-16L, AST 33-16L"
+    },
+    {
+      "no": 7,
+      "cqi": "CQI 11",
+      "cqi_line": "-",
+      "core": [
+        "Chalista"
+      ],
+      "non_core": [],
+      "longshift": [],
+      "total_manpower": 1,
+      "total_machines": 4,
+      "machines": [
+        "AST 47-16L",
+        "AST 51-16L",
+        "AST 50-16L",
+        "AST 14-12L"
+      ],
+      "machines_formatted": "AST 47-16L, AST 51-16L, AST 50-16L, AST 14-12L"
+    },
+    {
+      "no": 8,
+      "cqi": "CQI 13",
+      "cqi_line": "-",
+      "core": [
+        "Dwi"
+      ],
+      "non_core": [],
+      "longshift": [],
+      "total_manpower": 1,
+      "total_machines": 4,
+      "machines": [
+        "AST 53-16L",
+        "AST 48-16L",
+        "AST 49-16L",
+        "AST 27-16L"
+      ],
+      "machines_formatted": "AST 53-16L, AST 48-16L, AST 49-16L, AST 27-16L"
+    },
+    {
+      "no": 9,
+      "cqi": "CQI 14",
+      "cqi_line": "-",
+      "core": [
+        "Jiddan"
+      ],
+      "non_core": [],
+      "longshift": [],
+      "total_manpower": 1,
+      "total_machines": 4,
+      "machines": [
+        "APK 46",
+        "APK 12",
+        "APK 15",
+        "K2"
+      ],
+      "machines_formatted": "APK 46, APK 12, APK 15, K2"
+    },
+    {
+      "no": 10,
+      "cqi": "CQI 15",
+      "cqi_line": "-",
+      "core": [
+        "Ninda"
+      ],
+      "non_core": [],
+      "longshift": [],
+      "total_manpower": 1,
+      "total_machines": 4,
+      "machines": [
+        "AST 39-12L",
+        "AST 38-12L",
+        "AST 37-12L",
+        "AST 40-12L"
+      ],
+      "machines_formatted": "AST 39-12L, AST 38-12L, AST 37-12L, AST 40-12L"
+    },
+    {
+      "no": 11,
+      "cqi": "CQI 16",
+      "cqi_line": "-",
+      "core": [
+        "Nurul"
+      ],
+      "non_core": [],
+      "longshift": [],
+      "total_manpower": 1,
+      "total_machines": 4,
+      "machines": [
+        "AST 13-12L",
+        "AST 32-12L",
+        "AST 34-16L",
+        "AST 30-16L"
+      ],
+      "machines_formatted": "AST 13-12L, AST 32-12L, AST 34-16L, AST 30-16L"
+    },
+    {
+      "no": 12,
+      "cqi": "CQI 19",
+      "cqi_line": "-",
+      "core": [
+        "Farhan"
+      ],
+      "non_core": [],
+      "longshift": [],
+      "total_manpower": 1,
+      "total_machines": 2,
+      "machines": [
+        "M2",
+        "M3"
+      ],
+      "machines_formatted": "M2, M3"
+    },
+    {
+      "no": 13,
+      "cqi": "CQI 20",
+      "cqi_line": "-",
+      "core": [
+        "Thazkia"
+      ],
+      "non_core": [],
+      "longshift": [],
+      "total_manpower": 1,
+      "total_machines": 3,
+      "machines": [
+        "APK 26",
+        "APK 32",
+        "APK 54"
+      ],
+      "machines_formatted": "APK 26, APK 32, APK 54"
+    },
+    {
+      "no": 14,
+      "cqi": "CQI 21",
+      "cqi_line": "-",
+      "core": [
+        "Mia"
+      ],
+      "non_core": [],
+      "longshift": [],
+      "total_manpower": 1,
+      "total_machines": 4,
+      "machines": [
+        "AST 23-12L",
+        "AST 62-12L",
+        "AST 43-16L",
+        "AST 45-16L"
+      ],
+      "machines_formatted": "AST 23-12L, AST 62-12L, AST 43-16L, AST 45-16L"
+    }
+  ]
+}
