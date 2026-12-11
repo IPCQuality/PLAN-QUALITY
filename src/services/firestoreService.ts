@@ -40,6 +40,7 @@ import {
   PlanningRecord,
   UserManpowerCoreDoc,
   UserManpowerNonCoreDoc,
+  UserManpowerRosterDoc,
   UserProfile,
   UserRole,
   WorkspaceState,
@@ -302,30 +303,6 @@ export async function loadOrSeedMasterManpowerCore(
   }
 }
 
-export async function saveMasterManpowerCore(
-  uid: string,
-  coreList: ManpowerPerson[]
-): Promise<void> {
-  const path = 'master_data/manpower_core';
-  const ref = doc(db, 'master_data', 'manpower_core');
-  try {
-    const snap = await getDoc(ref);
-    const body = {
-      masterId: 'manpower_core' as const,
-      core: (coreList || []).slice(0, 80).map(sanitizePersonForMaster),
-      updatedBy: uid,
-      updatedAt: serverTimestamp(),
-    };
-    if (!snap.exists()) {
-      await setDoc(ref, { ...body, createdAt: serverTimestamp() });
-    } else {
-      await updateDoc(ref, body);
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
 export async function loadOrSeedMasterManpowerNonCore(
   uid: string,
   seedNonCore: ManpowerPerson[],
@@ -365,32 +342,6 @@ export async function loadOrSeedMasterManpowerNonCore(
       nonCore: sanitizedPayload.nonCore,
       longShift: sanitizedPayload.longShift,
     };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export async function saveMasterManpowerNonCore(
-  uid: string,
-  nonCoreList: ManpowerPerson[],
-  longShiftList: ManpowerPerson[] = []
-): Promise<void> {
-  const path = 'master_data/manpower_non_core';
-  const ref = doc(db, 'master_data', 'manpower_non_core');
-  try {
-    const snap = await getDoc(ref);
-    const body = {
-      masterId: 'manpower_non_core' as const,
-      nonCore: (nonCoreList || []).slice(0, 80).map(sanitizePersonForMaster),
-      longShift: (longShiftList || []).slice(0, 80).map(sanitizePersonForMaster),
-      updatedBy: uid,
-      updatedAt: serverTimestamp(),
-    };
-    if (!snap.exists()) {
-      await setDoc(ref, { ...body, createdAt: serverTimestamp() });
-    } else {
-      await updateDoc(ref, body);
-    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -595,8 +546,9 @@ export async function ensureUserProfileAndMigrate(
 export function buildDefaultWorkspaceState(
   uid: string,
   defaultManpower: ManpowerRosterStrings,
-  defaultMilStd = 'Yadi',
-  defaultSupportFg = 'Priyya'
+  defaultMilStd = '',
+  defaultSupportFg = '',
+  defaultNclsCount = 0
 ): WorkspaceState {
   return {
     userId: uid,
@@ -604,7 +556,7 @@ export function buildDefaultWorkspaceState(
     cqisStatus: {},
     customMapNodes: {},
     manpower: defaultManpower,
-    nclsCount: 6,
+    nclsCount: defaultNclsCount,
     milStd: defaultMilStd,
     supportFg: defaultSupportFg,
     selectedDate: new Date().toISOString().slice(0, 10),
@@ -691,11 +643,93 @@ export async function saveUserManpowerNonCore(
   }
 }
 
+export function mergeManpowerRosterLists(
+  baseList: ManpowerPerson[],
+  personalList: ManpowerPerson[]
+): ManpowerPerson[] {
+  const merged = new Map<string, ManpowerPerson>();
+  (baseList || []).forEach((p) => {
+    const key = String(p?.name || '').trim().toLowerCase();
+    if (key) merged.set(key, p);
+  });
+  (personalList || []).forEach((p) => {
+    const key = String(p?.name || '').trim().toLowerCase();
+    if (key) merged.set(key, p);
+  });
+  return Array.from(merged.values());
+}
+
+export async function loadUserCustomManpowerRoster(
+  uid: string
+): Promise<{ core: ManpowerPerson[]; nonCore: ManpowerPerson[] }> {
+  const path = `users/${uid}/manpower/roster`;
+  const ref = doc(db, 'users', uid, 'manpower', 'roster');
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const data = snap.data() as UserManpowerRosterDoc;
+      return {
+        core: Array.isArray(data.core)
+          ? data.core.map(sanitizePersonForMaster).filter((p) => Boolean(p.name))
+          : [],
+        nonCore: Array.isArray(data.nonCore)
+          ? data.nonCore.map(sanitizePersonForMaster).filter((p) => Boolean(p.name))
+          : [],
+      };
+    }
+
+    await setDoc(ref, {
+      userId: uid,
+      category: 'roster' as const,
+      core: [],
+      nonCore: [],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return { core: [], nonCore: [] };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveUserCustomManpowerRoster(
+  uid: string,
+  data: { core: ManpowerPerson[]; nonCore: ManpowerPerson[] }
+): Promise<void> {
+  const path = `users/${uid}/manpower/roster`;
+  const ref = doc(db, 'users', uid, 'manpower', 'roster');
+  try {
+    const snap = await getDoc(ref);
+    const payload = {
+      userId: uid,
+      category: 'roster' as const,
+      core: (data.core || [])
+        .map(sanitizePersonForMaster)
+        .filter((p) => Boolean(p.name))
+        .slice(0, 80),
+      nonCore: (data.nonCore || [])
+        .map(sanitizePersonForMaster)
+        .filter((p) => Boolean(p.name))
+        .slice(0, 80),
+      updatedAt: serverTimestamp(),
+    };
+
+    if (!snap.exists()) {
+      await setDoc(ref, { ...payload, createdAt: serverTimestamp() });
+    } else {
+      await updateDoc(ref, payload);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export async function loadUserWorkspace(
   uid: string,
   defaultManpower: ManpowerRosterStrings,
-  defaultMilStd = 'Yadi',
-  defaultSupportFg = 'Priyya'
+  defaultMilStd = '',
+  defaultSupportFg = '',
+  defaultNclsCount = 0
 ): Promise<WorkspaceState> {
   const path = `users/${uid}/workspace/main`;
   try {
@@ -709,12 +743,24 @@ export async function loadUserWorkspace(
     if (wsSnap.exists()) {
       const data = wsSnap.data() as WorkspaceState;
       wsData = {
-        ...buildDefaultWorkspaceState(uid, defaultManpower, defaultMilStd, defaultSupportFg),
+        ...buildDefaultWorkspaceState(
+          uid,
+          defaultManpower,
+          defaultMilStd,
+          defaultSupportFg,
+          defaultNclsCount
+        ),
         ...data,
         userId: uid,
       };
     } else {
-      wsData = buildDefaultWorkspaceState(uid, defaultManpower, defaultMilStd, defaultSupportFg);
+      wsData = buildDefaultWorkspaceState(
+        uid,
+        defaultManpower,
+        defaultMilStd,
+        defaultSupportFg,
+        defaultNclsCount
+      );
       await setDoc(doc(db, 'users', uid, 'workspace', 'main'), {
         ...wsData,
         createdAt: serverTimestamp(),

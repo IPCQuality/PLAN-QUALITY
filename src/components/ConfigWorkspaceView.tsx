@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BrainAI,
-  CANONICAL_MANPOWER,
   formatIndonesianDate,
   resolveCanonicalPerson,
   rule,
@@ -27,6 +26,7 @@ export interface MasterManpowerData {
 interface ConfigWorkspaceViewProps {
   mapData: FullMapData;
   masterManpower: MasterManpowerData;
+  personalManpower?: { core: ManpowerPerson[]; nonCore: ManpowerPerson[] };
   manpower: ManpowerRosterStrings;
   nclsCount: number;
   milStd: string;
@@ -47,6 +47,7 @@ interface ConfigWorkspaceViewProps {
     selectedShift?: number;
   }) => void;
   onAddMasterManpower?: (type: 'core' | 'nonCore', person: ManpowerPerson) => void;
+  onRemovePersonalManpower?: (type: 'core' | 'nonCore', personName: string) => void;
   onUpdateActivePlanning: (next: ActivePlanning | null) => void;
   onEnableCqiOnMap: (cqi: CqiNode) => void;
   onValidateAndSavePlan: (
@@ -185,6 +186,7 @@ function isReadyCqi(c: CqiNode): boolean {
 export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
   mapData,
   masterManpower,
+  personalManpower,
   manpower,
   nclsCount,
   milStd,
@@ -196,6 +198,7 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
   masterSpreadsheetUrl,
   onUpdateManpowerState,
   onAddMasterManpower,
+  onRemovePersonalManpower,
   onUpdateActivePlanning,
   onEnableCqiOnMap,
   onValidateAndSavePlan,
@@ -223,6 +226,7 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
   const [addMpModalOpen, setAddMpModalOpen] = useState(false);
   const [addMpType, setAddMpType] = useState<'core' | 'nonCore'>('core');
   const [addMpError, setAddMpError] = useState('');
+  const [addMpNotice, setAddMpNotice] = useState('');
   const [mpInputId, setMpInputId] = useState('');
   const [mpInputName, setMpInputName] = useState('');
   const [mpInputCqiPrio, setMpInputCqiPrio] = useState('');
@@ -308,10 +312,10 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
     ]
   );
 
-  // Candidates for QC Passed, Mil-Std, Support FG
+  // Candidates for QC Passed, Mil-Std, Support FG (strictly derived from active user's manpower)
   const qcCandidates = useMemo(() => {
     const map = new Map<string, RichPersonItem>();
-    const scan = (item: ManpowerPerson | RichPersonItem) => {
+    const scanTagged = (item: ManpowerPerson | RichPersonItem) => {
       const name = String(item.name || '').trim();
       if (!name) return;
       if (itemHasJobPriority(item, 'qc-passed') && !map.has(name.toLowerCase())) {
@@ -323,11 +327,24 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
         });
       }
     };
-    (masterManpower.nonCore || []).forEach(scan);
-    (masterManpower.core || []).forEach(scan);
-    nonCoreItems.forEach(scan);
-    coreItems.forEach(scan);
-    Object.values(CANONICAL_MANPOWER).forEach((c) => scan(c));
+    (masterManpower.nonCore || []).forEach(scanTagged);
+    (masterManpower.core || []).forEach(scanTagged);
+    nonCoreItems.forEach(scanTagged);
+    coreItems.forEach(scanTagged);
+    if (map.size === 0) {
+      const scanFallback = (item: ManpowerPerson | RichPersonItem) => {
+        const name = String(item.name || '').trim();
+        if (!name || map.has(name.toLowerCase())) return;
+        map.set(name.toLowerCase(), {
+          id: item.id || '',
+          name,
+          cqi_priority: item.cqi_priority || '',
+          job_priority: item.job_priority || '',
+        });
+      };
+      (masterManpower.nonCore || []).forEach(scanFallback);
+      nonCoreItems.forEach(scanFallback);
+    }
     return Array.from(map.values());
   }, [masterManpower, nonCoreItems, coreItems]);
 
@@ -354,7 +371,7 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
 
   const supportFgCandidates = useMemo(() => {
     const map = new Map<string, RichPersonItem>();
-    const scan = (item: ManpowerPerson | RichPersonItem) => {
+    const scanTagged = (item: ManpowerPerson | RichPersonItem) => {
       const name = String(item.name || '').trim();
       if (!name) return;
       if (itemHasJobPriority(item, 'supportfg') && !map.has(name.toLowerCase())) {
@@ -366,8 +383,22 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
         });
       }
     };
-    (masterManpower.nonCore || []).forEach(scan);
-    nonCoreItems.forEach(scan);
+    (masterManpower.nonCore || []).forEach(scanTagged);
+    nonCoreItems.forEach(scanTagged);
+    if (map.size === 0) {
+      const scanFallback = (item: ManpowerPerson | RichPersonItem) => {
+        const name = String(item.name || '').trim();
+        if (!name || map.has(name.toLowerCase())) return;
+        map.set(name.toLowerCase(), {
+          id: item.id || '',
+          name,
+          cqi_priority: item.cqi_priority || '',
+          job_priority: item.job_priority || '',
+        });
+      };
+      (masterManpower.nonCore || []).forEach(scanFallback);
+      nonCoreItems.forEach(scanFallback);
+    }
     return Array.from(map.values());
   }, [masterManpower, nonCoreItems]);
 
@@ -761,9 +792,23 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
     return unused;
   }, [addMpType, isCoreFull, masterManpower, getAssignedNamesSet, masterSearch]);
 
+  const personalMpList = useMemo(
+    () => (addMpType === 'core' ? personalManpower?.core || [] : personalManpower?.nonCore || []),
+    [personalManpower, addMpType]
+  );
+
+  const personalNamesSet = useMemo(
+    () =>
+      new Set(
+        personalMpList.map((item) => (item.name || '').trim().toLowerCase()).filter(Boolean)
+      ),
+    [personalMpList]
+  );
+
   const openAddManpowerModal = (type: 'core' | 'nonCore') => {
     setAddMpType(type);
     setAddMpError('');
+    setAddMpNotice('');
     setMpInputId(getNextDynamicId(type));
     setMpInputName('');
     setMpInputCqiPrio('');
@@ -774,29 +819,45 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
 
   const handleSubmitAddManpower = (e: React.FormEvent) => {
     e.preventDefault();
-    if (addMpType === 'core' && isCoreFull) {
-      setAddMpError('Manpower Core sudah penuh (15/15 termasuk OT & WW).');
-      return;
-    }
     const cleanName = mpInputName.trim();
     if (!cleanName) {
+      setAddMpNotice('');
       setAddMpError('Mohon masukkan nama personil terlebih dahulu.');
       return;
     }
     const assigned = getAssignedNamesSet();
     if (assigned.has(cleanName.toLowerCase())) {
+      setAddMpNotice('');
       setAddMpError(`${cleanName} sudah terdaftar aktif pada shift ini.`);
       return;
     }
     setAddMpError('');
+    const resolvedId = mpInputId.trim() || getNextDynamicId(addMpType);
     const rich: RichPersonItem = {
-      id: mpInputId.trim() || getNextDynamicId(addMpType),
+      id: resolvedId,
       name: cleanName,
       cqi_priority: mpInputCqiPrio.trim(),
       job_priority: mpInputJobPrio.trim(),
     };
     setCustomMetaMap((prev) => ({ ...prev, [cleanName.toLowerCase()]: rich }));
+    // Always persist to the active Pengawas/user account so their custom manpower list is saved
     onAddMasterManpower?.(addMpType, rich);
+
+    if (addMpType === 'core' && isCoreFull) {
+      const prefix = 'C';
+      const idMatch = resolvedId.match(/^C(\d+)$/i);
+      const nextNum = idMatch ? parseInt(idMatch[1], 10) + 1 : null;
+      setMpInputName('');
+      setMpInputCqiPrio('');
+      setMpInputJobPrio('');
+      setMpInputId(nextNum ? `${prefix}${nextNum}` : getNextDynamicId('core'));
+      setAddMpNotice(
+        `${cleanName} tersimpan di daftar manpower akun Anda (slot Core shift aktif penuh 15/15).`
+      );
+      return;
+    }
+
+    setAddMpNotice('');
     const existingList = [...(manpower[addMpType] || [])];
     if (!existingList.some((x) => x.trim().toLowerCase() === cleanName.toLowerCase())) {
       existingList.push(cleanName);
@@ -3521,6 +3582,7 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
                   onClick={() => {
                     setAddMpType('core');
                     setAddMpError('');
+                    setAddMpNotice('');
                     setMpInputId(getNextDynamicId('core'));
                   }}
                 >
@@ -3532,6 +3594,7 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
                   onClick={() => {
                     setAddMpType('nonCore');
                     setAddMpError('');
+                    setAddMpNotice('');
                     setMpInputId(getNextDynamicId('nonCore'));
                   }}
                 >
@@ -3543,12 +3606,16 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
                 <div className="sheet-inline-error">{addMpError}</div>
               )}
 
-              {/* Quick Select from Unused Master Personnel (empty when Core full) */}
+              {addMpNotice && (
+                <div className="sheet-inline-notice">{addMpNotice}</div>
+              )}
+
+              {/* Quick Select from Unused Master & Personal Personnel */}
               {unusedMasterList.length > 0 && (
                 <div className="sheet-quick-box">
                   <div className="sheet-quick-head">
                     <span className="sheet-quick-label">
-                      Pilih Cepat dari Master ({unusedMasterList.length})
+                      Pilih Cepat dari Daftar ({unusedMasterList.length})
                     </span>
                     <button
                       type="button"
@@ -3560,31 +3627,143 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
                     </button>
                   </div>
                   <div className="sheet-quick-scroll">
-                    {unusedMasterList.map((item) => (
-                      <button
-                        key={item.id || item.name}
-                        type="button"
-                        className="btn"
-                        style={{ padding: '6px 10px', fontSize: 12, flexShrink: 0, fontWeight: 600, minHeight: 36, display: 'inline-flex', alignItems: 'center', gap: 5 }}
-                        onClick={() => {
-                          setMpInputId(item.id || '');
-                          setMpInputName(item.name);
-                          setMpInputCqiPrio(item.cqi_priority || '');
-                          setMpInputJobPrio(item.job_priority || '');
-                          setAddMpError('');
-                        }}
-                      >
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <line x1="12" y1="5" x2="12" y2="19" />
-                          <line x1="5" y1="12" x2="19" y2="12" />
-                        </svg>
-                        <span>{item.name}</span>
-                        <span style={{ opacity: 0.6 }}>({item.id})</span>
-                      </button>
-                    ))}
+                    {unusedMasterList.map((item) => {
+                      const isPersonal = personalNamesSet.has(
+                        (item.name || '').trim().toLowerCase()
+                      );
+                      if (isPersonal) {
+                        return (
+                          <div
+                            key={`personal-${item.id || item.name}`}
+                            className="sheet-quick-chip-wrap"
+                          >
+                            <button
+                              type="button"
+                              className="btn"
+                              style={{ padding: '6px 10px', fontSize: 12, flexShrink: 0, fontWeight: 600, minHeight: 36, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                              onClick={() => {
+                                setMpInputId(item.id || '');
+                                setMpInputName(item.name);
+                                setMpInputCqiPrio(item.cqi_priority || '');
+                                setMpInputJobPrio(item.job_priority || '');
+                                setAddMpError('');
+                                setAddMpNotice('');
+                              }}
+                            >
+                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <line x1="12" y1="5" x2="12" y2="19" />
+                                <line x1="5" y1="12" x2="19" y2="12" />
+                              </svg>
+                              <span>{item.name}</span>
+                              <span style={{ opacity: 0.65 }}>({item.id})</span>
+                            </button>
+                            {onRemovePersonalManpower && (
+                              <button
+                                type="button"
+                                className="sheet-quick-del-btn"
+                                title={`Hapus ${item.name} dari daftar akun Anda`}
+                                aria-label={`Hapus ${item.name} dari daftar akun Anda`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onRemovePersonalManpower(addMpType, item.name);
+                                }}
+                              >
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                  <line x1="18" y1="6" x2="6" y2="18" />
+                                  <line x1="6" y1="6" x2="18" y2="18" />
+                                </svg>
+                              </button>
+                            )}
+                          </div>
+                        );
+                      }
+                      return (
+                        <button
+                          key={item.id || item.name}
+                          type="button"
+                          className="btn"
+                          style={{ padding: '6px 10px', fontSize: 12, flexShrink: 0, fontWeight: 600, minHeight: 36, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                          onClick={() => {
+                            setMpInputId(item.id || '');
+                            setMpInputName(item.name);
+                            setMpInputCqiPrio(item.cqi_priority || '');
+                            setMpInputJobPrio(item.job_priority || '');
+                            setAddMpError('');
+                            setAddMpNotice('');
+                          }}
+                        >
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <line x1="12" y1="5" x2="12" y2="19" />
+                            <line x1="5" y1="12" x2="19" y2="12" />
+                          </svg>
+                          <span>{item.name}</span>
+                          <span style={{ opacity: 0.6 }}>({item.id})</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
+
+              {/* Personal Manpower Saved in User Account (shown if any personal items exist and Core is full or currently active) */}
+              {personalMpList.length > 0 &&
+                (unusedMasterList.length === 0 ||
+                  personalMpList.some(
+                    (p) =>
+                      !unusedMasterList.some(
+                        (u) => u.name.trim().toLowerCase() === p.name.trim().toLowerCase()
+                      )
+                  )) && (
+                  <div className="sheet-quick-box">
+                    <div className="sheet-quick-head">
+                      <span className="sheet-quick-label">
+                        Manpower Tersimpan di Akun Anda ({personalMpList.length})
+                      </span>
+                    </div>
+                    <div className="sheet-quick-scroll">
+                      {personalMpList.map((item) => (
+                        <div
+                          key={`saved-${item.id || item.name}`}
+                          className="sheet-quick-chip-wrap"
+                        >
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ padding: '6px 10px', fontSize: 12, flexShrink: 0, fontWeight: 600, minHeight: 36, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                            onClick={() => {
+                              setMpInputId(item.id || '');
+                              setMpInputName(item.name);
+                              setMpInputCqiPrio(item.cqi_priority || '');
+                              setMpInputJobPrio(item.job_priority || '');
+                              setAddMpError('');
+                              setAddMpNotice('');
+                            }}
+                          >
+                            <span>{item.name}</span>
+                            <span style={{ opacity: 0.65 }}>({item.id})</span>
+                          </button>
+                          {onRemovePersonalManpower && (
+                            <button
+                              type="button"
+                              className="sheet-quick-del-btn"
+                              title={`Hapus ${item.name} dari daftar akun Anda`}
+                              aria-label={`Hapus ${item.name} dari daftar akun Anda`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onRemovePersonalManpower(addMpType, item.name);
+                              }}
+                            >
+                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <line x1="18" y1="6" x2="6" y2="18" />
+                                <line x1="6" y1="6" x2="18" y2="18" />
+                              </svg>
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
               {/* Simple Form */}
               <form onSubmit={handleSubmitAddManpower} className="sheet-form-stack">
@@ -3599,6 +3778,7 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
                     onChange={(e) => {
                       setMpInputName(e.target.value);
                       if (addMpError) setAddMpError('');
+                      if (addMpNotice) setAddMpNotice('');
                     }}
                   />
                 </div>

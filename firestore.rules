@@ -379,6 +379,40 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidUserManpowerRoster(data, userId, category) {
+      return category == 'roster' &&
+        data.keys().hasAll([
+          'userId',
+          'category',
+          'core',
+          'nonCore',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId',
+          'category',
+          'core',
+          'nonCore',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.userId is string &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.category is string &&
+        data.category == category &&
+        data.core is list &&
+        data.core.size() <= 80 &&
+        (data.core.size() == 0 || data.core[0] is map) &&
+        data.nonCore is list &&
+        data.nonCore.size() <= 80 &&
+        (data.nonCore.size() == 0 || data.nonCore[0] is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidWorkspaceState(data, userId) {
       return data.keys().hasAll([
           'userId',
@@ -778,7 +812,7 @@ service cloud.firestore {
           isOwner(userId) &&
           isValidId(category) &&
           hasParentUser(userId) &&
-          category in ['core', 'non_core'];
+          category in ['core', 'non_core', 'roster'];
         allow list: if isAuthorizedAccount() && isOwner(userId) && existing().userId == request.auth.uid;
 
         allow create: if isAuthorizedAccount() &&
@@ -789,7 +823,8 @@ service cloud.firestore {
           hasParentUser(userId) &&
           (
             (category == 'core' && isValidUserManpowerCore(incoming(), userId, category)) ||
-            (category == 'non_core' && isValidUserManpowerNonCore(incoming(), userId, category))
+            (category == 'non_core' && isValidUserManpowerNonCore(incoming(), userId, category)) ||
+            (category == 'roster' && isValidUserManpowerRoster(incoming(), userId, category))
           );
 
         allow update: if isAuthorizedAccount() &&
@@ -812,6 +847,13 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'nonCore', 'qcPassed', 'nclsCount', 'milStd', 'supportFg', 'updatedAt'
               ])
+            ) ||
+            (
+              category == 'roster' &&
+              isValidUserManpowerRoster(incoming(), userId, category) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'core', 'nonCore', 'updatedAt'
+              ])
             )
           );
 
@@ -819,7 +861,7 @@ service cloud.firestore {
           isOwner(userId) &&
           isValidId(category) &&
           hasParentUser(userId) &&
-          category in ['core', 'non_core'];
+          category in ['core', 'non_core', 'roster'];
       }
 
       match /workspace/{workspaceId} {

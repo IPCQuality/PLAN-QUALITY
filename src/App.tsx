@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   mergeAiLearningEntries,
@@ -15,6 +15,7 @@ import {
   signInWithEmail,
   signInWithGoogle,
   signOutGoogle,
+  usesDefaultFactoryManpower,
 } from './lib/firebase';
 import {
   ensureEmailAccessRequest,
@@ -29,12 +30,13 @@ import {
   loadOrSeedMasterManpowerCore,
   loadOrSeedMasterManpowerNonCore,
   loadOrSeedMasterMap,
+  loadUserCustomManpowerRoster,
   loadUserWorkspace,
+  mergeManpowerRosterLists,
   rebuildAiLearningFromPlannings,
   reviewAccessRequest,
-  saveMasterManpowerCore,
-  saveMasterManpowerNonCore,
   saveMasterMap,
+  saveUserCustomManpowerRoster,
   saveUserPlanning,
   saveUserWorkspace,
 } from './services/firestoreService';
@@ -203,6 +205,47 @@ function buildDefaultManpowerFromJson(raw: {
   };
 }
 
+const EMPTY_MANPOWER_ROSTER: ManpowerRosterStrings = {
+  core: [],
+  ot: [],
+  ww: [],
+  nonCore: [],
+  qcPassed: [],
+};
+
+function isUntouchedLegacySeededWorkspace(
+  ws: WorkspaceState,
+  customRoster: { core: ManpowerPerson[]; nonCore: ManpowerPerson[] },
+  seedDefaults: ReturnType<typeof buildDefaultManpowerFromJson>
+): boolean {
+  if ((customRoster.core?.length || 0) > 0 || (customRoster.nonCore?.length || 0) > 0) {
+    return false;
+  }
+
+  const seedNames = new Set<string>();
+  (seedDefaults.master.core || []).forEach((p) => p.name && seedNames.add(p.name.trim().toLowerCase()));
+  (seedDefaults.master.nonCore || []).forEach((p) => p.name && seedNames.add(p.name.trim().toLowerCase()));
+  (seedDefaults.roster.ot || []).forEach((n) => n && seedNames.add(n.trim().toLowerCase()));
+  (seedDefaults.roster.ww || []).forEach((n) => n && seedNames.add(n.trim().toLowerCase()));
+  if (seedDefaults.milStd) seedNames.add(seedDefaults.milStd.trim().toLowerCase());
+  if (seedDefaults.supportFg) seedNames.add(seedDefaults.supportFg.trim().toLowerCase());
+
+  const presentNames = [
+    ...(ws.manpower?.core || []),
+    ...(ws.manpower?.ot || []),
+    ...(ws.manpower?.ww || []),
+    ...(ws.manpower?.nonCore || []),
+    ...(ws.manpower?.qcPassed || []),
+    ws.milStd || '',
+    ws.supportFg || '',
+  ]
+    .map((n) => String(n || '').trim())
+    .filter(Boolean);
+
+  if (presentNames.length === 0) return false;
+  return presentNames.every((n) => seedNames.has(n.toLowerCase()));
+}
+
 function applyWorkspaceToMapData(base: FullMapData, ws: WorkspaceState): FullMapData {
   const custom = (ws.customMapNodes || {}) as {
     machines?: FullMapData['machines'];
@@ -324,11 +367,26 @@ export const App: React.FC = () => {
     labels: [],
     lines: [],
   });
-  const [masterManpower, setMasterManpower] = useState<MasterManpowerData>({
+  const [baseMasterManpower, setBaseMasterManpower] = useState<MasterManpowerData>({
     core: [],
     nonCore: [],
     longShift: [],
   });
+  const [personalManpower, setPersonalManpower] = useState<{
+    core: ManpowerPerson[];
+    nonCore: ManpowerPerson[];
+  }>({
+    core: [],
+    nonCore: [],
+  });
+  const masterManpower = useMemo<MasterManpowerData>(
+    () => ({
+      core: mergeManpowerRosterLists(baseMasterManpower.core, personalManpower.core),
+      nonCore: mergeManpowerRosterLists(baseMasterManpower.nonCore, personalManpower.nonCore),
+      longShift: baseMasterManpower.longShift,
+    }),
+    [baseMasterManpower, personalManpower]
+  );
 
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
   const [activePlanning, setActivePlanning] = useState<ActivePlanning | null>(null);
@@ -533,6 +591,8 @@ export const App: React.FC = () => {
         setAccessRequestRecord(null);
         setAccessRequests([]);
         setUserRole('Pengawas');
+        setBaseMasterManpower({ core: [], nonCore: [], longShift: [] });
+        setPersonalManpower({ core: [], nonCore: [] });
         pendingDisplayNameRef.current = null;
       } else if (isAdminUser(firebaseUser) || isGoogleAuthUser(firebaseUser)) {
         setAccessStatus('approved');
@@ -608,44 +668,62 @@ export const App: React.FC = () => {
 
         const seedMap = parseRawMapJson(rawMap);
         const seedMpDefaults = buildDefaultManpowerFromJson(rawMp);
+        const useDefaultManpower = usesDefaultFactoryManpower(user);
 
-        const [sharedMap, sharedCore, sharedNonCore] = await Promise.all([
-          loadOrSeedMasterMap(user.uid, seedMap),
-          loadOrSeedMasterManpowerCore(user.uid, seedMpDefaults.master.core),
-          loadOrSeedMasterManpowerNonCore(
-            user.uid,
-            seedMpDefaults.master.nonCore,
-            seedMpDefaults.master.longShift
-          ),
-        ]);
+        const sharedMap = await loadOrSeedMasterMap(user.uid, seedMap);
+        let mpDefaults = seedMpDefaults;
 
-        const sharedManpower: MasterManpowerData = {
-          core: sharedCore,
-          nonCore: sharedNonCore.nonCore,
-          longShift: sharedNonCore.longShift,
-        };
-        const mpDefaults = buildDefaultManpowerFromJson(sharedManpower);
+        if (useDefaultManpower) {
+          const [sharedCore, sharedNonCore] = await Promise.all([
+            loadOrSeedMasterManpowerCore(user.uid, seedMpDefaults.master.core),
+            loadOrSeedMasterManpowerNonCore(
+              user.uid,
+              seedMpDefaults.master.nonCore,
+              seedMpDefaults.master.longShift
+            ),
+          ]);
+          const sharedManpower: MasterManpowerData = {
+            core: sharedCore,
+            nonCore: sharedNonCore.nonCore,
+            longShift: sharedNonCore.longShift,
+          };
+          mpDefaults = buildDefaultManpowerFromJson(sharedManpower);
+        }
 
         if (cancelled) return;
         setBaseMapData(sharedMap);
-        setMasterManpower(mpDefaults.master);
+        setBaseMasterManpower(
+          useDefaultManpower
+            ? mpDefaults.master
+            : { core: [], nonCore: [], longShift: [] }
+        );
 
         const { profile } = await ensureUserProfileAndMigrate(user);
         if (!cancelled && profile?.role) {
           setUserRole(profile.role);
         }
 
-        const [sharedAiMaster, loadedWs, loadedPlannings, rawUserAi] = await Promise.all([
+        const initialRoster = useDefaultManpower ? mpDefaults.roster : EMPTY_MANPOWER_ROSTER;
+        const initialMilStd = useDefaultManpower ? mpDefaults.milStd : '';
+        const initialSupportFg = useDefaultManpower ? mpDefaults.supportFg : '';
+        const initialNclsCount = useDefaultManpower ? 6 : 0;
+
+        const [sharedAiMaster, loadedWs, loadedPlannings, rawUserAi, customRoster] = await Promise.all([
           loadOrSeedMasterAiLearning(user.uid, sharedMap.machines, sharedMap.cqis),
           loadUserWorkspace(
             user.uid,
-            mpDefaults.roster,
-            mpDefaults.milStd,
-            mpDefaults.supportFg
+            initialRoster,
+            initialMilStd,
+            initialSupportFg,
+            initialNclsCount
           ),
           listUserPlannings(user.uid),
           loadAiLearning(user.uid),
+          loadUserCustomManpowerRoster(user.uid),
         ]);
+        if (!cancelled) {
+          setPersonalManpower(customRoster);
+        }
 
         const validUserPlannings = filterValidUserPlanningsForAi(loadedPlannings);
         const validUserAi = filterValidUserAiEntries(rawUserAi, validUserPlannings);
@@ -653,33 +731,67 @@ export const App: React.FC = () => {
 
         if (cancelled) return;
 
-        const loadedOt = loadedWs.manpower?.ot?.length ? loadedWs.manpower.ot : mpDefaults.roster.ot;
-        const loadedWw = loadedWs.manpower?.ww?.length ? loadedWs.manpower.ww : mpDefaults.roster.ww;
-        const specFilter = new Set([
-          ...loadedOt.map((n) => n.trim().toLowerCase()),
-          ...loadedWw.map((n) => n.trim().toLowerCase()),
-        ]);
-        const rawCore = loadedWs.manpower?.core?.length ? loadedWs.manpower.core : mpDefaults.roster.core;
-        const dedupedCore = Array.from(
-          new Set(rawCore.map((n) => n.trim()).filter((n) => n && !specFilter.has(n.toLowerCase())))
-        );
-        const maxInitialCore = Math.max(0, 15 - loadedOt.length - loadedWw.length);
-        const finalCore = dedupedCore.slice(0, maxInitialCore);
+        const shouldClearLegacySeed =
+          !useDefaultManpower &&
+          isUntouchedLegacySeededWorkspace(loadedWs, customRoster, seedMpDefaults);
 
-        const normalizedWs: WorkspaceState = {
-          ...loadedWs,
-          milStd: loadedWs.milStd !== undefined ? loadedWs.milStd : mpDefaults.milStd,
-          supportFg: loadedWs.supportFg !== undefined ? loadedWs.supportFg : mpDefaults.supportFg,
-          manpower: {
-            core: finalCore.length ? finalCore : mpDefaults.roster.core,
-            ot: loadedOt,
-            ww: loadedWw,
-            nonCore: loadedWs.manpower?.nonCore?.length
-              ? loadedWs.manpower.nonCore
-              : mpDefaults.roster.nonCore,
-            qcPassed: loadedWs.manpower?.qcPassed || mpDefaults.roster.qcPassed,
-          },
-        };
+        let normalizedWs: WorkspaceState;
+        if (shouldClearLegacySeed) {
+          normalizedWs = {
+            ...loadedWs,
+            nclsCount: 0,
+            milStd: '',
+            supportFg: '',
+            manpower: {
+              core: [],
+              ot: [],
+              ww: [],
+              nonCore: [],
+              qcPassed: [],
+            },
+          };
+          void saveUserWorkspace(user.uid, normalizedWs).catch((err) => {
+            console.error('Failed clearing legacy default manpower for pengawas:', err);
+          });
+        } else {
+          const loadedOt = Array.isArray(loadedWs.manpower?.ot)
+            ? loadedWs.manpower.ot
+            : initialRoster.ot;
+          const loadedWw = Array.isArray(loadedWs.manpower?.ww)
+            ? loadedWs.manpower.ww
+            : initialRoster.ww;
+          const specFilter = new Set([
+            ...loadedOt.map((n) => n.trim().toLowerCase()),
+            ...loadedWw.map((n) => n.trim().toLowerCase()),
+          ]);
+          const rawCore = Array.isArray(loadedWs.manpower?.core)
+            ? loadedWs.manpower.core
+            : initialRoster.core;
+          const dedupedCore = Array.from(
+            new Set(rawCore.map((n) => n.trim()).filter((n) => n && !specFilter.has(n.toLowerCase())))
+          );
+          const maxInitialCore = Math.max(0, 15 - loadedOt.length - loadedWw.length);
+          const finalCore = dedupedCore.slice(0, maxInitialCore);
+
+          normalizedWs = {
+            ...loadedWs,
+            nclsCount:
+              loadedWs.nclsCount !== undefined ? loadedWs.nclsCount : initialNclsCount,
+            milStd: loadedWs.milStd !== undefined ? loadedWs.milStd : initialMilStd,
+            supportFg: loadedWs.supportFg !== undefined ? loadedWs.supportFg : initialSupportFg,
+            manpower: {
+              core: finalCore,
+              ot: loadedOt,
+              ww: loadedWw,
+              nonCore: Array.isArray(loadedWs.manpower?.nonCore)
+                ? loadedWs.manpower.nonCore
+                : initialRoster.nonCore,
+              qcPassed: Array.isArray(loadedWs.manpower?.qcPassed)
+                ? loadedWs.manpower.qcPassed
+                : initialRoster.qcPassed,
+            },
+          };
+        }
 
         const hydratedMap = applyWorkspaceToMapData(sharedMap, normalizedWs);
         setMapData(hydratedMap);
@@ -772,31 +884,51 @@ export const App: React.FC = () => {
     [user, baseMapData, activePlanning, scheduleWorkspaceSave]
   );
 
-  // Persist permanent manpower additions to separated master_data/manpower_core or manpower_non_core
-  const handleAddMasterManpower = useCallback(
+  // Persist custom manpower additions strictly inside the active user's account (users/{uid}/manpower/roster)
+  const handleAddPersonalManpower = useCallback(
     (type: 'core' | 'nonCore', person: ManpowerPerson) => {
       if (!user) return;
-      setMasterManpower((prev) => {
+      const cleanName = person.name.trim();
+      if (!cleanName) return;
+      setPersonalManpower((prev) => {
         const list = [...(prev[type] || [])];
-        const exists = list.some(
-          (p) => p.name.trim().toLowerCase() === person.name.trim().toLowerCase()
+        const idx = list.findIndex(
+          (p) => p.name.trim().toLowerCase() === cleanName.toLowerCase()
         );
-        if (exists) return prev;
-        const nextList = [...list, person];
-        const nextMaster: MasterManpowerData = {
+        const nextList =
+          idx >= 0
+            ? list.map((item, i) => (i === idx ? { ...person, name: cleanName } : item))
+            : [...list, { ...person, name: cleanName }];
+        const nextPersonal = {
           ...prev,
           [type]: nextList,
         };
-        if (type === 'core') {
-          void saveMasterManpowerCore(user.uid, nextList).catch((err) => {
-            console.error('Failed saving shared master core manpower:', err);
-          });
-        } else {
-          void saveMasterManpowerNonCore(user.uid, nextList, prev.longShift || []).catch((err) => {
-            console.error('Failed saving shared master non-core manpower:', err);
-          });
-        }
-        return nextMaster;
+        void saveUserCustomManpowerRoster(user.uid, nextPersonal).catch((err) => {
+          console.error('Failed saving personal manpower roster:', err);
+        });
+        return nextPersonal;
+      });
+    },
+    [user]
+  );
+
+  const handleRemovePersonalManpower = useCallback(
+    (type: 'core' | 'nonCore', personName: string) => {
+      if (!user) return;
+      const cleanLower = personName.trim().toLowerCase();
+      if (!cleanLower) return;
+      setPersonalManpower((prev) => {
+        const nextList = (prev[type] || []).filter(
+          (p) => p.name.trim().toLowerCase() !== cleanLower
+        );
+        const nextPersonal = {
+          ...prev,
+          [type]: nextList,
+        };
+        void saveUserCustomManpowerRoster(user.uid, nextPersonal).catch((err) => {
+          console.error('Failed removing personal manpower roster:', err);
+        });
+        return nextPersonal;
       });
     },
     [user]
@@ -1053,6 +1185,7 @@ export const App: React.FC = () => {
         <ConfigWorkspaceView
           mapData={mapData}
           masterManpower={masterManpower}
+          personalManpower={personalManpower}
           manpower={workspace.manpower}
           nclsCount={workspace.nclsCount}
           milStd={workspace.milStd}
@@ -1065,7 +1198,8 @@ export const App: React.FC = () => {
           masterSpreadsheetTitle={workspace.masterSpreadsheetTitle}
           aiLearningEntries={aiEntries}
           onUpdateManpowerState={handleUpdateManpowerState}
-          onAddMasterManpower={handleAddMasterManpower}
+          onAddMasterManpower={handleAddPersonalManpower}
+          onRemovePersonalManpower={handleRemovePersonalManpower}
           onUpdateActivePlanning={handleUpdateActivePlanning}
           onEnableCqiOnMap={handleEnableCqiOnMap}
           onValidateAndSavePlan={handleValidateAndSavePlan}

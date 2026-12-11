@@ -323,6 +323,45 @@
         "updatedAt"
       ]
     },
+    "UserManpowerRoster": {
+      "title": "UserManpowerRoster",
+      "description": "Per-user custom manpower personnel added by each supervisor and isolated strictly to their own account.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["roster"]
+        },
+        "core": {
+          "type": "array"
+        },
+        "nonCore": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "category",
+        "core",
+        "nonCore",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "WorkspaceState": {
       "title": "WorkspaceState",
       "description": "Per-user live map statuses, active manpower roster, active planning snapshot, and 1-file Google Sheets linkage.",
@@ -666,6 +705,12 @@
         "$ref": "#/entities/UserManpowerNonCore"
       },
       "description": "Per-user active NON CORE and special role assignments."
+    },
+    "/users/{userId}/manpower/roster": {
+      "schema": {
+        "$ref": "#/entities/UserManpowerRoster"
+      },
+      "description": "Per-user personal saved CORE and NON CORE manpower roster added by each Pengawas."
     },
     "/users/{userId}/workspace/{workspaceId}": {
       "schema": {

@@ -263,6 +263,15 @@ export interface UserManpowerNonCoreDoc {
   updatedAt?: unknown;
 }
 
+export interface UserManpowerRosterDoc {
+  userId: string;
+  category: 'roster';
+  core: ManpowerPerson[];
+  nonCore: ManpowerPerson[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export type UserRole = 'Admin' | 'Pengawas';
 
 export interface UserProfile {

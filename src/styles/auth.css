@@ -1441,6 +1441,23 @@ html:has(.app-sheet-overlay) body {
   color: #fca5a5;
 }
 
+.app-sheet-overlay .sheet-inline-notice {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  font-size: 12.5px;
+  font-weight: 600;
+  margin: 0;
+}
+
+[data-theme='dark'] .app-sheet-overlay .sheet-inline-notice {
+  background: #062b1f;
+  border-color: #059669;
+  color: #a7f3d0;
+}
+
 .app-sheet-overlay .sheet-quick-box {
   margin: 0;
   background: #f8fafc;
@@ -1459,6 +1476,7 @@ html:has(.app-sheet-overlay) body {
   justify-content: space-between;
   align-items: center;
   margin-bottom: 8px;
+  gap: 8px;
 }
 
 .app-sheet-overlay .sheet-quick-label {
@@ -1477,6 +1495,57 @@ html:has(.app-sheet-overlay) body {
   gap: 6px;
   overflow-x: auto;
   padding-bottom: 4px;
+}
+
+.app-sheet-overlay .sheet-quick-chip-wrap {
+  display: inline-flex;
+  align-items: stretch;
+  flex-shrink: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+}
+
+[data-theme='dark'] .app-sheet-overlay .sheet-quick-chip-wrap {
+  border-color: #1d4ed8;
+  background: #172554;
+}
+
+.app-sheet-overlay .sheet-quick-chip-wrap .btn {
+  border: none;
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.app-sheet-overlay .sheet-quick-del-btn {
+  border: none;
+  border-left: 1px solid #bfdbfe;
+  background: transparent;
+  color: #dc2626;
+  padding: 0 8px;
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.app-sheet-overlay .sheet-quick-del-btn:hover {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+[data-theme='dark'] .app-sheet-overlay .sheet-quick-del-btn {
+  border-left-color: #1d4ed8;
+  color: #fca5a5;
+}
+
+[data-theme='dark'] .app-sheet-overlay .sheet-quick-del-btn:hover {
+  background: #450a0a;
+  color: #fecaca;
 }
 
 .app-sheet-overlay .sheet-form-stack {
