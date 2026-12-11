@@ -5,7 +5,6 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import './styles/auth.css';
 import './styles/map.css';
 import './styles/config.css';
-import './styles/history.css';
 
 // Unregister stale PWA service workers to prevent stale HTML cache
 if ('serviceWorker' in navigator) {

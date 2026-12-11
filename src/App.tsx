@@ -598,9 +598,10 @@ export const App: React.FC = () => {
     const bootstrapUserData = async () => {
       setWorkspaceReady(false);
       try {
+        const baseUrl = import.meta.env.BASE_URL || './';
         const [mapRes, mpRes] = await Promise.all([
-          fetch('/data/map.json'),
-          fetch('/data/manpower.json'),
+          fetch(`${baseUrl}data/map.json`),
+          fetch(`${baseUrl}data/manpower.json`),
         ]);
         const rawMap = mapRes.ok ? await mapRes.json() : {};
         const rawMp = mpRes.ok ? await mpRes.json() : {};

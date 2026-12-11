@@ -1,28 +1,28 @@
 {
-  "id": "/",
-  "name": "MAP LIQUID 3",
-  "short_name": "PlanMaker",
+  "id": "./",
+  "name": "PLAN LIQUID 3",
+  "short_name": "PLAN LIQUID 3",
   "description": "AI Assisted CQI Machine Planning and Shift Allocation System",
-  "start_url": "/",
-  "scope": "/",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "background_color": "#0f172a",
   "theme_color": "#0f172a",
   "icons": [
     {
-      "src": "/pwa/icons/pwa-192x192.png",
+      "src": "./icons/pwa-192x192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/pwa/icons/pwa-512x512.png",
+      "src": "./icons/pwa-512x512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/pwa/icons/pwa-maskable-512x512.png",
+      "src": "./icons/pwa-maskable-512x512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"

@@ -51,13 +51,6 @@ export function resolveCanonicalPerson(name: string): CanonicalPerson | null {
   return CANONICAL_MANPOWER[clean] || null;
 }
 
-export function getDisplayManpowerLabel(name: string, indexPrefix?: string): string {
-  const clean = String(name || '').trim();
-  const canon = resolveCanonicalPerson(clean);
-  if (canon) return `${canon.id} ${canon.name}`;
-  return indexPrefix ? `${indexPrefix} ${clean}` : clean;
-}
-
 export function formatIndonesianDate(input?: string | Date): string {
   let dateObj = new Date();
   if (typeof input === 'string' && input.trim()) {
@@ -117,10 +110,6 @@ export function setLearnedPairs(entries: Array<AiLearningEntry | LearnedPair | M
     lastDate: 'lastDate' in e && e.lastDate ? String(e.lastDate) : '',
     weight: Math.max(1, Number(e.weight || 1)),
   }));
-}
-
-export function getLearnedPairs(): LearnedPair[] {
-  return learnedPairsCache;
 }
 
 const CANONICAL_WS_TO_CQI: Record<string, number> = {

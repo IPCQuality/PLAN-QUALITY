@@ -1,7 +1,6 @@
 import { User } from 'firebase/auth';
 import {
   collection,
-  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -926,15 +925,6 @@ export async function saveUserPlanning(
     return { ...body, id: docId };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export async function deleteUserPlanning(uid: string, planningId: string): Promise<void> {
-  const path = `users/${uid}/plannings/${planningId}`;
-  try {
-    await deleteDoc(doc(db, 'users', uid, 'plannings', planningId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
