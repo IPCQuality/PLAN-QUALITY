@@ -1,0 +1,695 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated Google user profile and migration state for PLAN LIQUID 3.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 320
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "enum": ["Admin", "Pengawas"]
+        },
+        "migratedLocalHistory": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "email",
+        "displayName",
+        "photoURL",
+        "role",
+        "migratedLocalHistory",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MasterMapData": {
+      "title": "MasterMapData",
+      "description": "Shared canonical factory floor map layout (machines, cqis, labels, lines) synced from map.json across users.",
+      "type": "object",
+      "properties": {
+        "masterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "machines": {
+          "type": "array"
+        },
+        "cqis": {
+          "type": "array"
+        },
+        "labels": {
+          "type": "array"
+        },
+        "lines": {
+          "type": "array"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "masterId",
+        "machines",
+        "cqis",
+        "labels",
+        "lines",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MasterManpowerCoreData": {
+      "title": "MasterManpowerCoreData",
+      "description": "Separated shared canonical CORE manpower roster synced across users.",
+      "type": "object",
+      "properties": {
+        "masterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "core": {
+          "type": "array"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "masterId",
+        "core",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MasterManpowerNonCoreData": {
+      "title": "MasterManpowerNonCoreData",
+      "description": "Separated shared canonical NON CORE and Longshift manpower roster synced across users.",
+      "type": "object",
+      "properties": {
+        "masterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nonCore": {
+          "type": "array"
+        },
+        "longShift": {
+          "type": "array"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "masterId",
+        "nonCore",
+        "longShift",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MasterAiLearningData": {
+      "title": "MasterAiLearningData",
+      "description": "Canonical factory AI learning baseline in master_data enforcing Priority 1 Core = max 4 machines for every user's first-time experience.",
+      "type": "object",
+      "properties": {
+        "masterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "priorityRule": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "maxCoreMachines": {
+          "type": "number"
+        },
+        "maxWithNonCore": {
+          "type": "number"
+        },
+        "entries": {
+          "type": "array"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "masterId",
+        "priorityRule",
+        "maxCoreMachines",
+        "maxWithNonCore",
+        "entries",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserManpowerCore": {
+      "title": "UserManpowerCore",
+      "description": "Separated per-user active CORE, OT, and WW manpower assignments.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "core": {
+          "type": "array"
+        },
+        "ot": {
+          "type": "array"
+        },
+        "ww": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "category",
+        "core",
+        "ot",
+        "ww",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserManpowerNonCore": {
+      "title": "UserManpowerNonCore",
+      "description": "Separated per-user active NON CORE and special job assignments.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "nonCore": {
+          "type": "array"
+        },
+        "qcPassed": {
+          "type": "array"
+        },
+        "nclsCount": {
+          "type": "number"
+        },
+        "milStd": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "supportFg": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "category",
+        "nonCore",
+        "qcPassed",
+        "nclsCount",
+        "milStd",
+        "supportFg",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkspaceState": {
+      "title": "WorkspaceState",
+      "description": "Per-user live map statuses, active manpower roster, active planning snapshot, and 1-file Google Sheets linkage.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "machinesStatus": {
+          "type": "object"
+        },
+        "cqisStatus": {
+          "type": "object"
+        },
+        "customMapNodes": {
+          "type": "object"
+        },
+        "manpower": {
+          "type": "object"
+        },
+        "nclsCount": {
+          "type": "number"
+        },
+        "milStd": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "supportFg": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "selectedDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "selectedShift": {
+          "type": "number"
+        },
+        "hasActivePlanning": {
+          "type": "boolean"
+        },
+        "activePlanning": {
+          "type": "object"
+        },
+        "masterSpreadsheetId": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "masterSpreadsheetUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "masterSpreadsheetTitle": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "machinesStatus",
+        "cqisStatus",
+        "customMapNodes",
+        "manpower",
+        "nclsCount",
+        "milStd",
+        "supportFg",
+        "selectedDate",
+        "selectedShift",
+        "hasActivePlanning",
+        "activePlanning",
+        "masterSpreadsheetId",
+        "masterSpreadsheetUrl",
+        "masterSpreadsheetTitle",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlanningRecord": {
+      "title": "PlanningRecord",
+      "description": "Saved daily shift planning snapshot belonging exclusively to an authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150
+        },
+        "date": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "shift": {
+          "type": "number"
+        },
+        "mode": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "totalCqi": {
+          "type": "number"
+        },
+        "totalMachinesRunning": {
+          "type": "number"
+        },
+        "totalCore": {
+          "type": "number"
+        },
+        "totalNonCore": {
+          "type": "number"
+        },
+        "totalLongshift": {
+          "type": "number"
+        },
+        "specialAssignments": {
+          "type": "object"
+        },
+        "slots": {
+          "type": "array"
+        },
+        "unassignedMachines": {
+          "type": "array"
+        },
+        "textOutput": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "syncedToSheetAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "fileName",
+        "date",
+        "shift",
+        "mode",
+        "totalCqi",
+        "totalMachinesRunning",
+        "totalCore",
+        "totalNonCore",
+        "totalLongshift",
+        "specialAssignments",
+        "slots",
+        "unassignedMachines",
+        "textOutput",
+        "syncedToSheetAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AiLearningEntry": {
+      "title": "AiLearningEntry",
+      "description": "Per-user AI historical affinity pairing weight per shift and latest date between a machine and a CQI workstation.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shift": {
+          "type": "number"
+        },
+        "lastDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "machineId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "machineName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "cqiNum": {
+          "type": "number"
+        },
+        "cqiName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "weight": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "shift",
+        "lastDate",
+        "machineId",
+        "machineName",
+        "cqiNum",
+        "cqiName",
+        "weight",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "Email/password account access approval request verified by admin suryadi.k94@gmail.com before workspace access is granted.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 320
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["password"]
+        },
+        "role": {
+          "type": "string",
+          "enum": ["Pengawas"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "reviewedBy": {
+          "type": "string",
+          "maxLength": 320
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "email",
+        "displayName",
+        "provider",
+        "role",
+        "status",
+        "reviewedBy",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/master_data/map": {
+      "schema": {
+        "$ref": "#/entities/MasterMapData"
+      },
+      "description": "Shared canonical factory floor map layout (machines, cqis, labels, lines) seeded from map.json."
+    },
+    "/master_data/manpower_core": {
+      "schema": {
+        "$ref": "#/entities/MasterManpowerCoreData"
+      },
+      "description": "Separated shared canonical CORE manpower roster seeded from manpower.json."
+    },
+    "/master_data/manpower_non_core": {
+      "schema": {
+        "$ref": "#/entities/MasterManpowerNonCoreData"
+      },
+      "description": "Separated shared canonical NON CORE and Longshift manpower roster seeded from manpower.json."
+    },
+    "/master_data/ai_learning": {
+      "schema": {
+        "$ref": "#/entities/MasterAiLearningData"
+      },
+      "description": "Shared canonical BrainAI learning baseline (Priority 1 Core = 4 machines) giving all users the same first-time planning experience."
+    },
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private user profile and local history migration status, readable and writable only by the owner."
+    },
+    "/users/{userId}/manpower/core": {
+      "schema": {
+        "$ref": "#/entities/UserManpowerCore"
+      },
+      "description": "Per-user active CORE, OT, and WW manpower assignments."
+    },
+    "/users/{userId}/manpower/non_core": {
+      "schema": {
+        "$ref": "#/entities/UserManpowerNonCore"
+      },
+      "description": "Per-user active NON CORE and special role assignments."
+    },
+    "/users/{userId}/workspace/{workspaceId}": {
+      "schema": {
+        "$ref": "#/entities/WorkspaceState"
+      },
+      "description": "Active workspace configuration, machine/CQI statuses, manpower roster, and 1-file Google Sheet metadata per user."
+    },
+    "/users/{userId}/plannings/{planningId}": {
+      "schema": {
+        "$ref": "#/entities/PlanningRecord"
+      },
+      "description": "Daily shift planning history records isolated per authenticated Google user."
+    },
+    "/users/{userId}/ai_learning/{learningId}": {
+      "schema": {
+        "$ref": "#/entities/AiLearningEntry"
+      },
+      "description": "Shift- and date-aware weighted machine-to-CQI AI learning synthesized from the user's validated planning history."
+    },
+    "/access_requests/{userId}": {
+      "schema": {
+        "$ref": "#/entities/AccessRequest"
+      },
+      "description": "Admin approval gate records for Email/Password accounts reviewed by suryadi.k94@gmail.com."
+    }
+  }
+}

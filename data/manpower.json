@@ -94,84 +94,78 @@
   "nonCore": [
     {
       "id": "NC1",
-      "name": "Allen",
-      "cqi_priority": "",
-      "job_priority": ""
-    },
-    {
-      "id": "NC2",
       "name": "Dinda",
       "cqi_priority": "",
       "job_priority": ""
     },
     {
-      "id": "NC3",
+      "id": "NC2",
       "name": "Litha",
       "cqi_priority": "",
       "job_priority": ""
     },
     {
-      "id": "NC4",
+      "id": "NC3",
       "name": "Siska",
       "cqi_priority": "",
       "job_priority": ""
     },
     {
-      "id": "NC5",
+      "id": "NC4",
       "name": "Wulan",
       "cqi_priority": "",
       "job_priority": ""
     },
     {
-      "id": "NC6",
+      "id": "NC7",
       "name": "Syifa",
       "cqi_priority": "",
       "job_priority": ""
     },
     {
-      "id": "NC7",
+      "id": "NC8",
       "name": "M. Udin",
       "cqi_priority": "",
       "job_priority": "qc-passed"
     },
     {
-      "id": "NC8",
+      "id": "NC9",
       "name": "Alief",
       "cqi_priority": "",
       "job_priority": "qc-passed"
     },
     {
-      "id": "NC9",
+      "id": "NC10",
       "name": "Jalu",
       "cqi_priority": "",
       "job_priority": "qc-passed"
     },
     {
-      "id": "NC10",
+      "id": "NC11",
       "name": "Andi",
       "cqi_priority": "",
       "job_priority": "qc-passed"
     },
     {
-      "id": "NC11",
+      "id": "NC12",
       "name": "Yaya",
       "cqi_priority": "",
       "job_priority": "qc-passed"
     },
     {
-      "id": "NC12",
+      "id": "NC13",
       "name": "Yadi",
       "cqi_priority": "",
       "job_priority": "milstd,qc-passed"
     },
     {
-      "id": "NC13",
+      "id": "NC14",
       "name": "Kirana",
       "cqi_priority": "",
       "job_priority": ""
     },
     {
-      "id": "NC14",
+      "id": "NC15",
       "name": "Priyya",
       "cqi_priority": "",
       "job_priority": "supportfg"

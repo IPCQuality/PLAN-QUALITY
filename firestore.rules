@@ -1,0 +1,954 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Security Primitives
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isBootstrapAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == 'suryadi.k94@gmail.com';
+    }
+
+    function isGoogleUser() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
+    function isAdminApprovedAccount() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/access_requests/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/access_requests/$(request.auth.uid)).data.status == 'approved';
+    }
+
+    function isAuthorizedAccount() {
+      return isBootstrapAdmin() || isGoogleUser() || isAdminApprovedAccount();
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function hasParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.userId == request.auth.uid;
+    }
+
+    // =========================================================================
+    // Entity Validators (Eight Pillars: Strict Keys, Types, Bounds, Identity)
+    // =========================================================================
+    function isValidAccessRequest(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'email',
+          'displayName',
+          'provider',
+          'role',
+          'status',
+          'reviewedBy',
+          'note',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId',
+          'email',
+          'displayName',
+          'provider',
+          'role',
+          'status',
+          'reviewedBy',
+          'note',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.userId is string &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 320 &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 160 &&
+        data.provider is string &&
+        data.provider == 'password' &&
+        data.role is string &&
+        data.role == 'Pengawas' &&
+        data.status is string &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.reviewedBy is string &&
+        data.reviewedBy.size() <= 320 &&
+        data.note is string &&
+        data.note.size() <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMasterMap(data, masterId) {
+      return masterId == 'map' &&
+        data.keys().hasAll([
+          'masterId',
+          'machines',
+          'cqis',
+          'labels',
+          'lines',
+          'updatedBy',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'masterId',
+          'machines',
+          'cqis',
+          'labels',
+          'lines',
+          'updatedBy',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.masterId is string &&
+        data.masterId == masterId &&
+        data.machines is list &&
+        data.machines.size() <= 250 &&
+        (data.machines.size() == 0 || data.machines[0] is map) &&
+        data.cqis is list &&
+        data.cqis.size() <= 60 &&
+        (data.cqis.size() == 0 || data.cqis[0] is map) &&
+        data.labels is list &&
+        data.labels.size() <= 100 &&
+        (data.labels.size() == 0 || data.labels[0] is map) &&
+        data.lines is list &&
+        data.lines.size() <= 40 &&
+        (data.lines.size() == 0 || data.lines[0] is map) &&
+        data.updatedBy is string &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMasterManpowerCore(data, masterId) {
+      return masterId == 'manpower_core' &&
+        data.keys().hasAll([
+          'masterId',
+          'core',
+          'updatedBy',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'masterId',
+          'core',
+          'updatedBy',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.masterId is string &&
+        data.masterId == masterId &&
+        data.core is list &&
+        data.core.size() <= 80 &&
+        (data.core.size() == 0 || data.core[0] is map) &&
+        data.updatedBy is string &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMasterManpowerNonCore(data, masterId) {
+      return masterId == 'manpower_non_core' &&
+        data.keys().hasAll([
+          'masterId',
+          'nonCore',
+          'longShift',
+          'updatedBy',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'masterId',
+          'nonCore',
+          'longShift',
+          'updatedBy',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.masterId is string &&
+        data.masterId == masterId &&
+        data.nonCore is list &&
+        data.nonCore.size() <= 80 &&
+        (data.nonCore.size() == 0 || data.nonCore[0] is map) &&
+        data.longShift is list &&
+        data.longShift.size() <= 80 &&
+        (data.longShift.size() == 0 || data.longShift[0] is map) &&
+        data.updatedBy is string &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMasterAiLearning(data, masterId) {
+      return masterId == 'ai_learning' &&
+        data.keys().hasAll([
+          'masterId',
+          'priorityRule',
+          'maxCoreMachines',
+          'maxWithNonCore',
+          'entries',
+          'updatedBy',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'masterId',
+          'priorityRule',
+          'maxCoreMachines',
+          'maxWithNonCore',
+          'entries',
+          'updatedBy',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.masterId is string &&
+        data.masterId == masterId &&
+        data.priorityRule is string &&
+        data.priorityRule.size() >= 1 &&
+        data.priorityRule.size() <= 64 &&
+        data.maxCoreMachines is number &&
+        data.maxCoreMachines >= 1 &&
+        data.maxCoreMachines <= 6 &&
+        data.maxWithNonCore is number &&
+        data.maxWithNonCore >= 1 &&
+        data.maxWithNonCore <= 8 &&
+        data.entries is list &&
+        data.entries.size() <= 250 &&
+        (data.entries.size() == 0 || data.entries[0] is map) &&
+        data.updatedBy is string &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'email',
+          'displayName',
+          'photoURL',
+          'role',
+          'migratedLocalHistory',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId',
+          'email',
+          'displayName',
+          'photoURL',
+          'role',
+          'migratedLocalHistory',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.userId is string &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.email is string &&
+        data.email.size() <= 320 &&
+        data.displayName is string &&
+        data.displayName.size() <= 160 &&
+        data.photoURL is string &&
+        data.photoURL.size() <= 500 &&
+        data.role is string &&
+        data.role in ['Admin', 'Pengawas'] &&
+        (isBootstrapAdmin() || data.role == 'Pengawas') &&
+        data.migratedLocalHistory is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserManpowerCore(data, userId, category) {
+      return category == 'core' &&
+        data.keys().hasAll([
+          'userId',
+          'category',
+          'core',
+          'ot',
+          'ww',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId',
+          'category',
+          'core',
+          'ot',
+          'ww',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.userId is string &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.category is string &&
+        data.category == category &&
+        data.core is list &&
+        data.core.size() <= 60 &&
+        (data.core.size() == 0 || data.core[0] is string) &&
+        data.ot is list &&
+        data.ot.size() <= 60 &&
+        (data.ot.size() == 0 || data.ot[0] is string) &&
+        data.ww is list &&
+        data.ww.size() <= 60 &&
+        (data.ww.size() == 0 || data.ww[0] is string) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserManpowerNonCore(data, userId, category) {
+      return category == 'non_core' &&
+        data.keys().hasAll([
+          'userId',
+          'category',
+          'nonCore',
+          'qcPassed',
+          'nclsCount',
+          'milStd',
+          'supportFg',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId',
+          'category',
+          'nonCore',
+          'qcPassed',
+          'nclsCount',
+          'milStd',
+          'supportFg',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.userId is string &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.category is string &&
+        data.category == category &&
+        data.nonCore is list &&
+        data.nonCore.size() <= 60 &&
+        (data.nonCore.size() == 0 || data.nonCore[0] is string) &&
+        data.qcPassed is list &&
+        data.qcPassed.size() <= 60 &&
+        (data.qcPassed.size() == 0 || data.qcPassed[0] is string) &&
+        data.nclsCount is number &&
+        data.nclsCount >= 0 &&
+        data.nclsCount <= 50 &&
+        data.milStd is string &&
+        data.milStd.size() <= 100 &&
+        data.supportFg is string &&
+        data.supportFg.size() <= 100 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceState(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'machinesStatus',
+          'cqisStatus',
+          'customMapNodes',
+          'manpower',
+          'nclsCount',
+          'milStd',
+          'supportFg',
+          'selectedDate',
+          'selectedShift',
+          'hasActivePlanning',
+          'activePlanning',
+          'masterSpreadsheetId',
+          'masterSpreadsheetUrl',
+          'masterSpreadsheetTitle',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId',
+          'machinesStatus',
+          'cqisStatus',
+          'customMapNodes',
+          'manpower',
+          'nclsCount',
+          'milStd',
+          'supportFg',
+          'selectedDate',
+          'selectedShift',
+          'hasActivePlanning',
+          'activePlanning',
+          'masterSpreadsheetId',
+          'masterSpreadsheetUrl',
+          'masterSpreadsheetTitle',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.userId is string &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.machinesStatus is map &&
+        data.machinesStatus.keys().size() <= 300 &&
+        data.cqisStatus is map &&
+        data.cqisStatus.keys().size() <= 100 &&
+        data.customMapNodes is map &&
+        data.customMapNodes.keys().size() <= 10 &&
+        data.manpower is map &&
+        data.manpower.keys().hasAll(['core', 'ot', 'ww', 'nonCore', 'qcPassed']) &&
+        data.manpower.keys().hasOnly(['core', 'ot', 'ww', 'nonCore', 'qcPassed']) &&
+        data.manpower.core is list &&
+        data.manpower.core.size() <= 60 &&
+        (data.manpower.core.size() == 0 || data.manpower.core[0] is string) &&
+        data.manpower.ot is list &&
+        data.manpower.ot.size() <= 60 &&
+        (data.manpower.ot.size() == 0 || data.manpower.ot[0] is string) &&
+        data.manpower.ww is list &&
+        data.manpower.ww.size() <= 60 &&
+        (data.manpower.ww.size() == 0 || data.manpower.ww[0] is string) &&
+        data.manpower.nonCore is list &&
+        data.manpower.nonCore.size() <= 60 &&
+        (data.manpower.nonCore.size() == 0 || data.manpower.nonCore[0] is string) &&
+        data.manpower.qcPassed is list &&
+        data.manpower.qcPassed.size() <= 60 &&
+        (data.manpower.qcPassed.size() == 0 || data.manpower.qcPassed[0] is string) &&
+        data.nclsCount is number &&
+        data.nclsCount >= 0 &&
+        data.nclsCount <= 50 &&
+        data.milStd is string &&
+        data.milStd.size() <= 100 &&
+        data.supportFg is string &&
+        data.supportFg.size() <= 100 &&
+        data.selectedDate is string &&
+        data.selectedDate.size() <= 20 &&
+        data.selectedShift is number &&
+        data.selectedShift >= 1 &&
+        data.selectedShift <= 3 &&
+        data.hasActivePlanning is bool &&
+        data.activePlanning is map &&
+        data.activePlanning.keys().size() <= 25 &&
+        data.masterSpreadsheetId is string &&
+        data.masterSpreadsheetId.size() <= 200 &&
+        data.masterSpreadsheetUrl is string &&
+        data.masterSpreadsheetUrl.size() <= 500 &&
+        data.masterSpreadsheetTitle is string &&
+        data.masterSpreadsheetTitle.size() <= 200 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPlanningRecord(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'fileName',
+          'date',
+          'shift',
+          'mode',
+          'totalCqi',
+          'totalMachinesRunning',
+          'totalCore',
+          'totalNonCore',
+          'totalLongshift',
+          'specialAssignments',
+          'slots',
+          'unassignedMachines',
+          'textOutput',
+          'syncedToSheetAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId',
+          'fileName',
+          'date',
+          'shift',
+          'mode',
+          'totalCqi',
+          'totalMachinesRunning',
+          'totalCore',
+          'totalNonCore',
+          'totalLongshift',
+          'specialAssignments',
+          'slots',
+          'unassignedMachines',
+          'textOutput',
+          'syncedToSheetAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.userId is string &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.fileName is string &&
+        data.fileName.size() >= 1 &&
+        data.fileName.size() <= 150 &&
+        data.date is string &&
+        data.date.size() >= 1 &&
+        data.date.size() <= 20 &&
+        data.shift is number &&
+        data.shift >= 1 &&
+        data.shift <= 3 &&
+        data.mode is string &&
+        data.mode.size() <= 40 &&
+        data.totalCqi is number &&
+        data.totalCqi >= 0 &&
+        data.totalCqi <= 100 &&
+        data.totalMachinesRunning is number &&
+        data.totalMachinesRunning >= 0 &&
+        data.totalMachinesRunning <= 300 &&
+        data.totalCore is number &&
+        data.totalCore >= 0 &&
+        data.totalCore <= 100 &&
+        data.totalNonCore is number &&
+        data.totalNonCore >= 0 &&
+        data.totalNonCore <= 100 &&
+        data.totalLongshift is number &&
+        data.totalLongshift >= 0 &&
+        data.totalLongshift <= 100 &&
+        data.specialAssignments is map &&
+        data.specialAssignments.keys().hasAll(['qcPassed', 'milStd', 'supportFg']) &&
+        data.specialAssignments.keys().hasOnly(['qcPassed', 'milStd', 'supportFg']) &&
+        data.specialAssignments.qcPassed is string &&
+        data.specialAssignments.qcPassed.size() <= 300 &&
+        data.specialAssignments.milStd is string &&
+        data.specialAssignments.milStd.size() <= 100 &&
+        data.specialAssignments.supportFg is string &&
+        data.specialAssignments.supportFg.size() <= 100 &&
+        data.slots is list &&
+        data.slots.size() <= 35 &&
+        (data.slots.size() == 0 || data.slots[0] is map) &&
+        data.unassignedMachines is list &&
+        data.unassignedMachines.size() <= 150 &&
+        (data.unassignedMachines.size() == 0 || data.unassignedMachines[0] is map) &&
+        data.textOutput is string &&
+        data.textOutput.size() <= 20000 &&
+        data.syncedToSheetAt is string &&
+        data.syncedToSheetAt.size() <= 60 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAiLearningEntry(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'shift',
+          'lastDate',
+          'machineId',
+          'machineName',
+          'cqiNum',
+          'cqiName',
+          'weight',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId',
+          'shift',
+          'lastDate',
+          'machineId',
+          'machineName',
+          'cqiNum',
+          'cqiName',
+          'weight',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.userId is string &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.shift is number &&
+        data.shift >= 0 &&
+        data.shift <= 3 &&
+        data.lastDate is string &&
+        data.lastDate.size() <= 20 &&
+        data.machineId is string &&
+        data.machineId.size() >= 1 &&
+        data.machineId.size() <= 100 &&
+        data.machineName is string &&
+        data.machineName.size() >= 1 &&
+        data.machineName.size() <= 100 &&
+        data.cqiNum is number &&
+        data.cqiNum >= 0 &&
+        data.cqiNum <= 100 &&
+        data.cqiName is string &&
+        data.cqiName.size() <= 100 &&
+        data.weight is number &&
+        data.weight >= 0 &&
+        data.weight <= 100000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Match Rules: Email/Password Admin Verification Queue
+    // =========================================================================
+    match /access_requests/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isBootstrapAdmin());
+      allow list: if isBootstrapAdmin();
+
+      allow create: if isSignedIn() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidAccessRequest(incoming(), userId) &&
+        incoming().email == request.auth.token.email &&
+        incoming().status == 'pending' &&
+        incoming().reviewedBy == '' &&
+        incoming().note == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidAccessRequest(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().email == existing().email &&
+        incoming().provider == existing().provider &&
+        incoming().role == 'Pengawas' &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isBootstrapAdmin() &&
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'reviewedBy', 'note', 'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'reviewedBy', 'note', 'role', 'updatedAt'
+              ])
+            )
+          ) ||
+          (
+            isOwner(userId) &&
+            existing().status == 'pending' &&
+            incoming().status == 'pending' &&
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'role', 'updatedAt'
+              ])
+            )
+          )
+        );
+
+      allow delete: if isValidId(userId) && isBootstrapAdmin();
+    }
+
+    // =========================================================================
+    // Match Rules: Shared Canonical Factory Master Data (Non-PII)
+    // =========================================================================
+    match /master_data/{masterId} {
+      allow get: if isAuthorizedAccount() &&
+        isValidId(masterId) &&
+        masterId in ['map', 'manpower', 'manpower_core', 'manpower_non_core', 'ai_learning'];
+      allow list: if false;
+
+      allow create: if isAuthorizedAccount() &&
+        isValidId(masterId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (masterId == 'map' && isValidMasterMap(incoming(), masterId)) ||
+          (masterId == 'manpower_core' && isValidMasterManpowerCore(incoming(), masterId)) ||
+          (masterId == 'manpower_non_core' && isValidMasterManpowerNonCore(incoming(), masterId)) ||
+          (masterId == 'ai_learning' && isValidMasterAiLearning(incoming(), masterId))
+        );
+
+      allow update: if isAuthorizedAccount() &&
+        isValidId(masterId) &&
+        incoming().masterId == existing().masterId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            masterId == 'map' &&
+            isValidMasterMap(incoming(), masterId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'machines', 'cqis', 'labels', 'lines', 'updatedBy', 'updatedAt'
+            ])
+          ) ||
+          (
+            masterId == 'manpower_core' &&
+            isValidMasterManpowerCore(incoming(), masterId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'core', 'updatedBy', 'updatedAt'
+            ])
+          ) ||
+          (
+            masterId == 'manpower_non_core' &&
+            isValidMasterManpowerNonCore(incoming(), masterId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'nonCore', 'longShift', 'updatedBy', 'updatedAt'
+            ])
+          ) ||
+          (
+            masterId == 'ai_learning' &&
+            isValidMasterAiLearning(incoming(), masterId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'priorityRule', 'maxCoreMachines', 'maxWithNonCore', 'entries', 'updatedBy', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // Match Rules: Private Per-User Hierarchy
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isAuthorizedAccount() && isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isAuthorizedAccount() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAuthorizedAccount() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            'role' in existing() &&
+            incoming().role == existing().role &&
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'email', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['migratedLocalHistory', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'email', 'migratedLocalHistory', 'updatedAt'])
+            )
+          ) ||
+          (
+            (!('role' in existing()) || isBootstrapAdmin()) &&
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'email', 'migratedLocalHistory', 'role', 'updatedAt'])
+            )
+          )
+        );
+
+      allow delete: if false;
+
+      match /manpower/{category} {
+        allow get: if isAuthorizedAccount() &&
+          isOwner(userId) &&
+          isValidId(category) &&
+          hasParentUser(userId) &&
+          category in ['core', 'non_core'];
+        allow list: if isAuthorizedAccount() && isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isAuthorizedAccount() &&
+          isOwner(userId) &&
+          isValidId(category) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId) &&
+          (
+            (category == 'core' && isValidUserManpowerCore(incoming(), userId, category)) ||
+            (category == 'non_core' && isValidUserManpowerNonCore(incoming(), userId, category))
+          );
+
+        allow update: if isAuthorizedAccount() &&
+          isOwner(userId) &&
+          isValidId(category) &&
+          hasParentUser(userId) &&
+          incoming().userId == existing().userId &&
+          incoming().category == existing().category &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            (
+              category == 'core' &&
+              isValidUserManpowerCore(incoming(), userId, category) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['core', 'ot', 'ww', 'updatedAt'])
+            ) ||
+            (
+              category == 'non_core' &&
+              isValidUserManpowerNonCore(incoming(), userId, category) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'nonCore', 'qcPassed', 'nclsCount', 'milStd', 'supportFg', 'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isAuthorizedAccount() &&
+          isOwner(userId) &&
+          isValidId(category) &&
+          hasParentUser(userId) &&
+          category in ['core', 'non_core'];
+      }
+
+      match /workspace/{workspaceId} {
+        allow get: if isAuthorizedAccount() && isOwner(userId) && isValidId(workspaceId) && hasParentUser(userId);
+        allow list: if isAuthorizedAccount() && isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isAuthorizedAccount() &&
+          isOwner(userId) &&
+          isValidId(workspaceId) &&
+          isValidWorkspaceState(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if isAuthorizedAccount() &&
+          isOwner(userId) &&
+          isValidId(workspaceId) &&
+          isValidWorkspaceState(incoming(), userId) &&
+          hasParentUser(userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'machinesStatus', 'cqisStatus', 'customMapNodes', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'manpower', 'nclsCount', 'milStd', 'supportFg', 'selectedDate', 'selectedShift', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'hasActivePlanning', 'activePlanning', 'selectedDate', 'selectedShift', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'masterSpreadsheetId', 'masterSpreadsheetUrl', 'masterSpreadsheetTitle', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'machinesStatus',
+              'cqisStatus',
+              'customMapNodes',
+              'manpower',
+              'nclsCount',
+              'milStd',
+              'supportFg',
+              'selectedDate',
+              'selectedShift',
+              'hasActivePlanning',
+              'activePlanning',
+              'masterSpreadsheetId',
+              'masterSpreadsheetUrl',
+              'masterSpreadsheetTitle',
+              'updatedAt'
+            ])
+          );
+
+        allow delete: if isAuthorizedAccount() && isOwner(userId) && isValidId(workspaceId) && hasParentUser(userId);
+      }
+
+      match /plannings/{planningId} {
+        allow get: if isAuthorizedAccount() && isOwner(userId) && isValidId(planningId) && hasParentUser(userId);
+        allow list: if isAuthorizedAccount() && isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isAuthorizedAccount() &&
+          isOwner(userId) &&
+          isValidId(planningId) &&
+          isValidPlanningRecord(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if isAuthorizedAccount() &&
+          isOwner(userId) &&
+          isValidId(planningId) &&
+          isValidPlanningRecord(incoming(), userId) &&
+          hasParentUser(userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['syncedToSheetAt', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fileName',
+              'date',
+              'shift',
+              'mode',
+              'totalCqi',
+              'totalMachinesRunning',
+              'totalCore',
+              'totalNonCore',
+              'totalLongshift',
+              'specialAssignments',
+              'slots',
+              'unassignedMachines',
+              'textOutput',
+              'syncedToSheetAt',
+              'updatedAt'
+            ])
+          );
+
+        allow delete: if isAuthorizedAccount() && isOwner(userId) && isValidId(planningId) && hasParentUser(userId);
+      }
+
+      match /ai_learning/{learningId} {
+        allow get: if isAuthorizedAccount() && isOwner(userId) && isValidId(learningId) && hasParentUser(userId);
+        allow list: if isAuthorizedAccount() && isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isAuthorizedAccount() &&
+          isOwner(userId) &&
+          isValidId(learningId) &&
+          isValidAiLearningEntry(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if isAuthorizedAccount() &&
+          isOwner(userId) &&
+          isValidId(learningId) &&
+          isValidAiLearningEntry(incoming(), userId) &&
+          hasParentUser(userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'weight', 'shift', 'lastDate', 'cqiName', 'machineName', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isAuthorizedAccount() && isOwner(userId) && isValidId(learningId) && hasParentUser(userId);
+      }
+    }
+  }
+}
