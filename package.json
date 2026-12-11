@@ -20,7 +20,6 @@
     "exceljs": "^4.4.0",
     "express": "^4.21.2",
     "firebase": "^13.4.0",
-    "html2canvas": "^1.4.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tsx": "^4.23.15",

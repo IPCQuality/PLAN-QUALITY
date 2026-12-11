@@ -15,7 +15,6 @@ import {
   ManpowerRosterStrings,
   PlanSlot,
 } from '../types/planning';
-import { exportPlanningExcel } from '../utils/excelExport';
 import { syncModalScrollLockFromDom } from '../utils/scrollLock';
 import { FullMapData } from './LiveMapView';
 
@@ -3337,20 +3336,20 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
                 type="button"
                 className="bottombar-action-btn"
                 title="Unduh file Excel (.xlsx) modern berwarna"
-                onClick={() => {
-                  if (activePlanning) {
-                    exportPlanningExcel(
-                      {
-                        ...activePlanning,
-                        date: selectedDate,
-                        shift: selectedShift,
-                        qcPassed: manpower.qcPassed.filter(Boolean),
-                        milStd,
-                        supportFg,
-                      },
-                      runningMachines
-                    );
-                  }
+                onClick={async () => {
+                  if (!activePlanning) return;
+                  const { exportPlanningExcel } = await import('../utils/excelExport');
+                  await exportPlanningExcel(
+                    {
+                      ...activePlanning,
+                      date: selectedDate,
+                      shift: selectedShift,
+                      qcPassed: manpower.qcPassed.filter(Boolean),
+                      milStd,
+                      supportFg,
+                    },
+                    runningMachines
+                  );
                 }}
               >
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

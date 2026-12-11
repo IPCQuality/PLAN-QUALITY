@@ -37,6 +37,55 @@
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <script>
+      (function () {
+        var bootErrors = [];
+        function recordError(msg) {
+          if (msg && bootErrors.indexOf(msg) === -1) bootErrors.push(String(msg));
+        }
+        window.addEventListener(
+          'error',
+          function (ev) {
+            var target = ev && ev.target;
+            if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
+              var url = target.src || target.href || '';
+              if (url.indexOf('/src/main.tsx') !== -1) {
+                recordError('GitHub Pages masih membuka kode sumber mentah (src/main.tsx), bukan hasil build. Di GitHub repo buka Settings -> Pages -> Source, pilih "GitHub Actions".');
+              } else if (url) {
+                recordError('Gagal memuat aset aplikasi: ' + url);
+              }
+            } else if (ev && ev.message) {
+              recordError(ev.message);
+            }
+          },
+          true
+        );
+        window.addEventListener('unhandledrejection', function (ev) {
+          var reason = ev && ev.reason;
+          recordError(reason && reason.message ? reason.message : String(reason || 'Unhandled promise rejection'));
+        });
+        window.setTimeout(function () {
+          var root = document.getElementById('root');
+          if (!root || root.childElementCount > 0) return;
+          var wrap = document.createElement('div');
+          wrap.style.cssText = 'min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:Inter,system-ui,sans-serif;background:#f8fafc;color:#0f172a;box-sizing:border-box;';
+          var card = document.createElement('div');
+          card.style.cssText = 'max-width:460px;width:100%;background:#fff;border:1px solid #cbd5e1;border-radius:14px;padding:22px;box-shadow:0 12px 30px rgba(15,23,42,0.08);';
+          var title = document.createElement('h2');
+          title.style.cssText = 'margin:0 0 8px;font-size:18px;font-weight:800;';
+          title.textContent = 'PLAN LIQUID 3 gagal dimuat';
+          var desc = document.createElement('p');
+          desc.style.cssText = 'margin:0 0 12px;font-size:13.5px;line-height:1.5;color:#475569;';
+          desc.textContent = bootErrors.length
+            ? bootErrors[0]
+            : 'Skrip aplikasi tidak termuat. Pastikan repositori di GitHub menggunakan Settings -> Pages -> Source: GitHub Actions dan workflow build sudah selesai.';
+          card.appendChild(title);
+          card.appendChild(desc);
+          wrap.appendChild(card);
+          root.appendChild(wrap);
+        }, 4000);
+      })();
+    </script>
+    <script type="module" src="./src/main.tsx"></script>
   </body>
 </html>
