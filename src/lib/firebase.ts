@@ -23,7 +23,6 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
 export const ADMIN_EMAIL = 'suryadi.k94@gmail.com';
-export const DEFAULT_MANPOWER_EMAIL = 'widiaoktaf23@gmail.com';
 
 export function isAdminUser(user: User | null | undefined): boolean {
   if (!user) return false;
@@ -32,11 +31,6 @@ export function isAdminUser(user: User | null | undefined): boolean {
       user.email &&
       user.email.trim().toLowerCase() === ADMIN_EMAIL
   );
-}
-
-export function usesDefaultFactoryManpower(user: User | null | undefined): boolean {
-  if (!user?.email) return false;
-  return user.email.trim().toLowerCase() === DEFAULT_MANPOWER_EMAIL;
 }
 
 export function isGoogleAuthUser(user: User | null | undefined): boolean {

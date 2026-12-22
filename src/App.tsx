@@ -16,7 +16,6 @@ import {
   signInWithEmail,
   signInWithGoogle,
   signOutGoogle,
-  usesDefaultFactoryManpower,
 } from './lib/firebase';
 import {
   clearUserFirestoreCache,
@@ -202,45 +201,23 @@ function buildDefaultManpowerFromJson(raw: {
   };
 }
 
-const EMPTY_MANPOWER_ROSTER: ManpowerRosterStrings = {
-  core: [],
-  ot: [],
-  ww: [],
-  nonCore: [],
-  qcPassed: [],
-};
-
-function isUntouchedLegacySeededWorkspace(
+function isCompletelyEmptyManpowerWorkspace(
   ws: WorkspaceState,
-  customRoster: { core: ManpowerPerson[]; nonCore: ManpowerPerson[] },
-  seedDefaults: ReturnType<typeof buildDefaultManpowerFromJson>
+  customRoster: { core: ManpowerPerson[]; nonCore: ManpowerPerson[] }
 ): boolean {
   if ((customRoster.core?.length || 0) > 0 || (customRoster.nonCore?.length || 0) > 0) {
     return false;
   }
-
-  const seedNames = new Set<string>();
-  (seedDefaults.master.core || []).forEach((p) => p.name && seedNames.add(p.name.trim().toLowerCase()));
-  (seedDefaults.master.nonCore || []).forEach((p) => p.name && seedNames.add(p.name.trim().toLowerCase()));
-  (seedDefaults.roster.ot || []).forEach((n) => n && seedNames.add(n.trim().toLowerCase()));
-  (seedDefaults.roster.ww || []).forEach((n) => n && seedNames.add(n.trim().toLowerCase()));
-  if (seedDefaults.milStd) seedNames.add(seedDefaults.milStd.trim().toLowerCase());
-  if (seedDefaults.supportFg) seedNames.add(seedDefaults.supportFg.trim().toLowerCase());
-
-  const presentNames = [
-    ...(ws.manpower?.core || []),
-    ...(ws.manpower?.ot || []),
-    ...(ws.manpower?.ww || []),
-    ...(ws.manpower?.nonCore || []),
-    ...(ws.manpower?.qcPassed || []),
-    ws.milStd || '',
-    ws.supportFg || '',
-  ]
-    .map((n) => String(n || '').trim())
-    .filter(Boolean);
-
-  if (presentNames.length === 0) return false;
-  return presentNames.every((n) => seedNames.has(n.toLowerCase()));
+  const hasAnyActive =
+    (ws.manpower?.core?.length || 0) > 0 ||
+    (ws.manpower?.ot?.length || 0) > 0 ||
+    (ws.manpower?.ww?.length || 0) > 0 ||
+    (ws.manpower?.nonCore?.length || 0) > 0 ||
+    (ws.manpower?.qcPassed?.length || 0) > 0 ||
+    Number(ws.nclsCount || 0) > 0 ||
+    Boolean(ws.milStd?.trim()) ||
+    Boolean(ws.supportFg?.trim());
+  return !hasAnyActive;
 }
 
 function applyWorkspaceToMapData(base: FullMapData, ws: WorkspaceState): FullMapData {
@@ -705,46 +682,37 @@ export const App: React.FC = () => {
 
         const seedMap = parseRawMapJson(rawMap);
         const seedMpDefaults = buildDefaultManpowerFromJson(rawMp);
-        const useDefaultManpower = usesDefaultFactoryManpower(user);
 
-        const sharedMap = await loadOrSeedMasterMap(user.uid, seedMap, adminAccount);
-        let mpDefaults = seedMpDefaults;
-
-        if (useDefaultManpower) {
-          const [sharedCore, sharedNonCore] = await Promise.all([
-            loadOrSeedMasterManpowerCore(user.uid, seedMpDefaults.master.core, adminAccount),
-            loadOrSeedMasterManpowerNonCore(
-              user.uid,
-              seedMpDefaults.master.nonCore,
-              seedMpDefaults.master.longShift,
-              adminAccount
-            ),
-          ]);
-          const sharedManpower: MasterManpowerData = {
-            core: sharedCore,
-            nonCore: sharedNonCore.nonCore,
-            longShift: sharedNonCore.longShift,
-          };
-          mpDefaults = buildDefaultManpowerFromJson(sharedManpower);
-        }
+        const [sharedMap, sharedCore, sharedNonCore] = await Promise.all([
+          loadOrSeedMasterMap(user.uid, seedMap, adminAccount),
+          loadOrSeedMasterManpowerCore(user.uid, seedMpDefaults.master.core, adminAccount),
+          loadOrSeedMasterManpowerNonCore(
+            user.uid,
+            seedMpDefaults.master.nonCore,
+            seedMpDefaults.master.longShift,
+            adminAccount
+          ),
+        ]);
+        const sharedManpower: MasterManpowerData = {
+          core: sharedCore,
+          nonCore: sharedNonCore.nonCore,
+          longShift: sharedNonCore.longShift,
+        };
+        const mpDefaults = buildDefaultManpowerFromJson(sharedManpower);
 
         if (cancelled) return;
         setBaseMapData(sharedMap);
-        setBaseMasterManpower(
-          useDefaultManpower
-            ? mpDefaults.master
-            : { core: [], nonCore: [], longShift: [] }
-        );
+        setBaseMasterManpower(mpDefaults.master);
 
         const { profile } = await ensureUserProfileAndMigrate(user);
         if (!cancelled && profile?.role) {
           setUserRole(profile.role);
         }
 
-        const initialRoster = useDefaultManpower ? mpDefaults.roster : EMPTY_MANPOWER_ROSTER;
-        const initialMilStd = useDefaultManpower ? mpDefaults.milStd : '';
-        const initialSupportFg = useDefaultManpower ? mpDefaults.supportFg : '';
-        const initialNclsCount = useDefaultManpower ? 6 : 0;
+        const initialRoster = mpDefaults.roster;
+        const initialMilStd = mpDefaults.milStd;
+        const initialSupportFg = mpDefaults.supportFg;
+        const initialNclsCount = 6;
 
         // Avoid reading 60 planning history docs on startup; only load workspace bundle & top AI learning pages
         const [sharedAiMaster, { workspace: loadedWs, customRoster }, validUserAi] = await Promise.all([
@@ -767,27 +735,25 @@ export const App: React.FC = () => {
 
         if (cancelled) return;
 
-        const shouldClearLegacySeed =
-          !useDefaultManpower &&
-          isUntouchedLegacySeededWorkspace(loadedWs, customRoster, seedMpDefaults);
+        const shouldHydrateDefault = isCompletelyEmptyManpowerWorkspace(loadedWs, customRoster);
 
         let normalizedWs: WorkspaceState;
-        if (shouldClearLegacySeed) {
+        if (shouldHydrateDefault) {
           normalizedWs = {
             ...loadedWs,
-            nclsCount: 0,
-            milStd: '',
-            supportFg: '',
+            nclsCount: initialNclsCount,
+            milStd: initialMilStd,
+            supportFg: initialSupportFg,
             manpower: {
-              core: [],
-              ot: [],
-              ww: [],
-              nonCore: [],
-              qcPassed: [],
+              core: [...initialRoster.core],
+              ot: [...initialRoster.ot],
+              ww: [...initialRoster.ww],
+              nonCore: [...initialRoster.nonCore],
+              qcPassed: [...initialRoster.qcPassed],
             },
           };
           void saveUserWorkspace(user.uid, normalizedWs).catch((err) => {
-            console.error('Failed clearing legacy default manpower for pengawas:', err);
+            console.error('Failed hydrating default manpower workspace:', err);
           });
         } else {
           const loadedOt = Array.isArray(loadedWs.manpower?.ot)
