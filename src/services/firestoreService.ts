@@ -1516,6 +1516,68 @@ export async function ensureEmailAccessRequest(
   }
 }
 
+export async function ensureGoogleAccessRecord(
+  user: User
+): Promise<AccessRequestRecord> {
+  const uid = user.uid;
+  const path = `access_requests/${uid}`;
+  const ref = doc(db, 'access_requests', uid);
+  const cleanEmail = clampStr((user.email || '').trim().toLowerCase(), 320);
+  const emailPrefix = cleanEmail.split('@')[0] || 'Operator';
+  const cleanName = clampStr(
+    (user.displayName || emailPrefix).trim() || 'Operator',
+    160
+  );
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const existing = snap.data() as AccessRequestRecord;
+      if (existing.provider === 'google.com' && cleanName !== existing.displayName) {
+        await updateDoc(ref, {
+          displayName: cleanName,
+          updatedAt: serverTimestamp(),
+        });
+        return {
+          ...existing,
+          displayName: cleanName,
+          role: 'Pengawas',
+        };
+      }
+      return { ...existing, role: existing.role || 'Pengawas' };
+    }
+
+    const payload: Omit<AccessRequestRecord, 'createdAt' | 'updatedAt'> & {
+      createdAt: unknown;
+      updatedAt: unknown;
+    } = {
+      userId: uid,
+      email: cleanEmail,
+      displayName: cleanName,
+      provider: 'google.com',
+      role: 'Pengawas',
+      status: 'pending',
+      reviewedBy: '',
+      note: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(ref, payload);
+    return {
+      userId: uid,
+      email: cleanEmail,
+      displayName: cleanName,
+      provider: 'google.com',
+      role: 'Pengawas',
+      status: 'pending',
+      reviewedBy: '',
+      note: '',
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export async function getAccessRequestStatus(
   uid: string
 ): Promise<AccessRequestRecord | null> {
@@ -1590,7 +1652,7 @@ export async function listAccessRequestsPage(
       const fallbackQ = query(
         collection(db, 'access_requests'),
         orderBy('updatedAt', 'desc'),
-        limit(50)
+        limit(100)
       );
       const snap = await getDocs(fallbackQ);
       const filtered = snap.docs

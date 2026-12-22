@@ -33,7 +33,7 @@ service cloud.firestore {
     }
 
     function isAuthorizedAccount() {
-      return isBootstrapAdmin() || isGoogleUser() || isAdminApprovedAccount();
+      return isBootstrapAdmin() || isAdminApprovedAccount();
     }
 
     function isOwner(userId) {
@@ -96,7 +96,7 @@ service cloud.firestore {
         data.displayName.size() >= 1 &&
         data.displayName.size() <= 160 &&
         data.provider is string &&
-        data.provider == 'password' &&
+        data.provider in ['password', 'google.com'] &&
         data.role is string &&
         data.role == 'Pengawas' &&
         data.status is string &&
@@ -686,12 +686,23 @@ service cloud.firestore {
         isOwner(userId) &&
         isValidId(userId) &&
         isValidAccessRequest(incoming(), userId) &&
-        incoming().email == request.auth.token.email &&
+        (
+          request.auth.token.email is string &&
+          incoming().email.lower() == request.auth.token.email.lower()
+        ) &&
         incoming().status == 'pending' &&
         incoming().reviewedBy == '' &&
         incoming().note == '' &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (
+          incoming().provider == 'password' ||
+          (
+            incoming().provider == 'google.com' &&
+            isGoogleUser() &&
+            !isBootstrapAdmin()
+          )
+        );
 
       allow update: if isSignedIn() &&
         isValidId(userId) &&
@@ -711,8 +722,17 @@ service cloud.firestore {
           ) ||
           (
             isOwner(userId) &&
+            existing().provider == 'password' &&
             existing().status == 'pending' &&
             incoming().status == 'pending' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'updatedAt'
+            ])
+          ) ||
+          (
+            isOwner(userId) &&
+            existing().provider == 'google.com' &&
+            incoming().status == existing().status &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'updatedAt'
             ])

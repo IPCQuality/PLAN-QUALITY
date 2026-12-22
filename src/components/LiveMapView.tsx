@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { User } from 'firebase/auth';
 import { rule } from '../engine/brain';
 import { ADMIN_EMAIL } from '../lib/firebase';
 import {
@@ -32,8 +31,17 @@ export interface FullMapData {
   lines: MapLineBox[];
 }
 
+export interface AppUserSummary {
+  uid: string;
+  displayName: string | null;
+  email: string | null;
+  emailVerified: boolean;
+  photoURL: string | null;
+  providerData: Array<{ providerId: string; photoURL?: string | null }>;
+}
+
 interface LiveMapViewProps {
-  user: User;
+  user: AppUserSummary;
   userRole?: UserRole;
   theme: 'light' | 'dark';
   mapData: FullMapData;
@@ -44,8 +52,9 @@ interface LiveMapViewProps {
   accessRequestsHasMore?: boolean;
   accessRequestsLoading?: boolean;
   accessRequestsLoadingMore?: boolean;
+  accessRequestsError?: string | null;
   accessReviewBusyId?: string | null;
-  onLoadAccessRequests?: (tab: AccessRequestStatus) => void;
+  onLoadAccessRequests?: (tab: AccessRequestStatus, refreshCounts?: boolean) => void;
   onLoadMoreAccessRequests?: () => void;
   onReviewAccessRequest?: (userId: string, status: 'approved' | 'rejected') => void;
   onUpdateMapData: (next: FullMapData, clearedPlan: boolean) => void;
@@ -134,6 +143,7 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
   accessRequestsHasMore = false,
   accessRequestsLoading = false,
   accessRequestsLoadingMore = false,
+  accessRequestsError = null,
   accessReviewBusyId = null,
   onLoadAccessRequests,
   onLoadMoreAccessRequests,
@@ -165,11 +175,19 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
     [isAdmin, user]
   );
 
-  // Lazy-load admin verification queue only when Settings modal opens
+  const lastLoadedQueueKeyRef = useRef<string>('');
+
+  // Lazy-load admin verification queue once per modal open / tab switch
   useEffect(() => {
-    if (settingsOpen && isVerifiedAdmin) {
-      onLoadAccessRequests?.(adminQueueTab);
+    if (!settingsOpen || !isVerifiedAdmin) {
+      lastLoadedQueueKeyRef.current = '';
+      return;
     }
+    const key = adminQueueTab;
+    if (lastLoadedQueueKeyRef.current === key) return;
+    const isInitialOpen = lastLoadedQueueKeyRef.current === '';
+    lastLoadedQueueKeyRef.current = key;
+    onLoadAccessRequests?.(adminQueueTab, isInitialOpen);
   }, [settingsOpen, isVerifiedAdmin, adminQueueTab, onLoadAccessRequests]);
 
   const userPhotoUrl = useMemo(
@@ -1999,11 +2017,14 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
               {isVerifiedAdmin && (
                 <div className="settings-admin-section">
                   <div className="settings-admin-head">
-                    <div className="settings-admin-title">Verifikasi Akun Email</div>
+                    <div className="settings-admin-title">Verifikasi &amp; Daftar Akun</div>
                     <button
                       type="button"
                       className="settings-admin-refresh-btn"
-                      onClick={() => onLoadAccessRequests?.(adminQueueTab)}
+                      onClick={() => {
+                        lastLoadedQueueKeyRef.current = adminQueueTab;
+                        onLoadAccessRequests?.(adminQueueTab, true);
+                      }}
                       disabled={accessRequestsLoading}
                     >
                       {accessRequestsLoading ? 'Memuat...' : 'Muat Ulang'}
@@ -2041,20 +2062,25 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
                   </div>
 
                   <div className="settings-admin-list">
-                    {filteredAccessRequests.length === 0 ? (
+                    {accessRequestsError ? (
+                      <div className="settings-admin-empty" style={{ color: '#ef4444' }}>
+                        {accessRequestsError}
+                      </div>
+                    ) : filteredAccessRequests.length === 0 ? (
                       <div className="settings-admin-empty">
                         {accessRequestsLoading
-                          ? 'Memuat daftar permintaan akses...'
+                          ? 'Memuat daftar akun...'
                           : adminQueueTab === 'pending'
-                          ? 'Belum ada akun Email yang menunggu verifikasi.'
+                          ? 'Belum ada akun yang menunggu verifikasi.'
                           : adminQueueTab === 'approved'
-                          ? 'Belum ada akun Email yang disetujui.'
-                          : 'Belum ada akun Email yang ditolak.'}
+                          ? 'Belum ada akun yang disetujui. Akun Google atau Email yang sudah masuk akan tampil di sini.'
+                          : 'Belum ada akun yang ditolak atau dicabut.'}
                       </div>
                     ) : (
                       <>
                         {filteredAccessRequests.map((req) => {
                           const busy = accessReviewBusyId === req.userId;
+                          const providerLabel = req.provider === 'google.com' ? 'Google' : 'Email';
                           return (
                             <div key={req.userId} className="settings-admin-row">
                               <div className="settings-admin-user">
@@ -2062,7 +2088,7 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
                                   {req.displayName || 'Operator'}
                                 </div>
                                 <div className="settings-admin-user-email">
-                                  {req.email} · {req.role || 'Pengawas'}
+                                  {req.email} · {providerLabel} · {req.role || 'Pengawas'}
                                 </div>
                               </div>
                               <div className="settings-admin-actions">

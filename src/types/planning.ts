@@ -272,7 +272,7 @@ export interface UserManpowerRosterDoc {
   updatedAt?: unknown;
 }
 
-export type UserRole = 'Admin' | 'Pengawas';
+export type UserRole = 'Admin' | 'Pengawas' | 'Tamu';
 
 export interface UserProfile {
   userId: string;
@@ -311,7 +311,7 @@ export interface AccessRequestRecord {
   userId: string;
   email: string;
   displayName: string;
-  provider: 'password';
+  provider: 'password' | 'google.com';
   role: 'Pengawas';
   status: AccessRequestStatus;
   reviewedBy: string;

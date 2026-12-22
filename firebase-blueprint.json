@@ -601,7 +601,7 @@
     },
     "AccessRequest": {
       "title": "AccessRequest",
-      "description": "Email/password account access approval request verified by admin suryadi.k94@gmail.com before workspace access is granted.",
+      "description": "Account access status and approval record for Email/Password and regular Google accounts reviewed by admin suryadi.k94@gmail.com.",
       "type": "object",
       "properties": {
         "userId": {
@@ -622,7 +622,7 @@
         },
         "provider": {
           "type": "string",
-          "enum": ["password"]
+          "enum": ["password", "google.com"]
         },
         "role": {
           "type": "string",

@@ -21,6 +21,7 @@ interface GoogleLoginGateProps {
   onToggleTheme: () => void;
   onClearFeedback?: () => void;
   onLogin: () => void;
+  onBypassLogin?: () => void;
   onLoginEmail?: (email: string, password: string) => Promise<void>;
   onRegisterEmail?: (name: string, email: string, password: string) => Promise<void>;
   onResetPassword?: (email: string) => Promise<void>;
@@ -37,6 +38,7 @@ export const GoogleLoginGate: React.FC<GoogleLoginGateProps> = ({
   onToggleTheme,
   onClearFeedback,
   onLogin,
+  onBypassLogin,
   onLoginEmail,
   onRegisterEmail,
   onResetPassword,
@@ -174,8 +176,8 @@ export const GoogleLoginGate: React.FC<GoogleLoginGateProps> = ({
             {isChecking
               ? 'Menghubungkan ke server untuk memeriksa persetujuan akun Anda.'
               : isRejected
-              ? `Akun Anda belum disetujui untuk mengakses workspace produksi. Hubungi admin (${ADMIN_EMAIL}) apabila Anda membutuhkan peninjauan ulang.`
-              : `Akun Email Anda telah terdaftar dalam antrean persetujuan. Admin (${ADMIN_EMAIL}) harus memverifikasi akun Anda terlebih dahulu sebelum dapat membuka map dan planning.`}
+              ? `Akun Anda belum disetujui atau aksesnya sedang dicabut untuk workspace produksi. Hubungi admin (${ADMIN_EMAIL}) apabila Anda membutuhkan peninjauan ulang.`
+              : `Akun Anda telah terdaftar dalam antrean persetujuan. Admin (${ADMIN_EMAIL}) harus menyetujui akun Anda terlebih dahulu sebelum dapat membuka map dan planning.`}
           </p>
 
           <div className="auth-verify-account-box">
@@ -303,7 +305,7 @@ export const GoogleLoginGate: React.FC<GoogleLoginGateProps> = ({
                 <div>
                   <div className="auth-feature-title">Keamanan &amp; Persetujuan Admin</div>
                   <div className="auth-feature-desc">
-                    Akun Email &amp; Kata Sandi diverifikasi oleh admin ({ADMIN_EMAIL}) sebelum mengakses data master.
+                    Semua akun baru (Email maupun Google) diverifikasi oleh admin ({ADMIN_EMAIL}) sebelum mengakses data master.
                   </div>
                 </div>
               </div>
@@ -528,6 +530,37 @@ export const GoogleLoginGate: React.FC<GoogleLoginGateProps> = ({
                 </svg>
                 <span>{loading ? 'Menghubungkan akun...' : 'Masuk dengan Google'}</span>
               </button>
+
+              {onBypassLogin && (
+                <>
+                  <button
+                    type="button"
+                    className="auth-bypass-btn"
+                    onClick={onBypassLogin}
+                    disabled={loading}
+                  >
+                    <svg
+                      width="17"
+                      height="17"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.1"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+                      <polyline points="10 17 15 12 10 7" />
+                      <line x1="15" y1="12" x2="3" y2="12" />
+                    </svg>
+                    <span>Mode Tamu</span>
+                  </button>
+                  <p className="auth-bypass-hint">
+                    Akses lokal tanpa login dengan daftar manpower kosong.
+                  </p>
+                </>
+              )}
             </>
           )}
         </main>

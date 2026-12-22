@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import {
+  buildCanonicalMasterAiLearning,
   mergeAiLearningEntries,
   setLearnedPairs,
 } from './engine/brain';
@@ -20,6 +21,7 @@ import {
 import {
   clearUserFirestoreCache,
   ensureEmailAccessRequest,
+  ensureGoogleAccessRecord,
   ensureUserProfileAndMigrate,
   getAccessRequestStatus,
   getAccessRequestStatusCounts,
@@ -54,7 +56,7 @@ import {
 } from './types/planning';
 import { AppLogo } from './components/AppLogo';
 import { GoogleLoginGate } from './components/GoogleLoginGate';
-import { LiveMapView, FullMapData, MapLineBox } from './components/LiveMapView';
+import { LiveMapView, AppUserSummary, FullMapData, MapLineBox } from './components/LiveMapView';
 import {
   ConfigWorkspaceView,
   MasterManpowerData,
@@ -394,15 +396,98 @@ export const App: React.FC = () => {
   const [accessRequestsHasMore, setAccessRequestsHasMore] = useState(false);
   const [accessRequestsLoading, setAccessRequestsLoading] = useState(false);
   const [accessRequestsLoadingMore, setAccessRequestsLoadingMore] = useState(false);
+  const [accessRequestsError, setAccessRequestsError] = useState<string | null>(null);
+  const accessQueueReqIdRef = useRef(0);
   const [accessReviewBusyId, setAccessReviewBusyId] = useState<string | null>(null);
   const [userRole, setUserRole] = useState<UserRole>('Pengawas');
 
-  const isAdmin = isAdminUser(user);
+  const [isGuestMode, setIsGuestMode] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('plan_liquid_guest_active') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const GUEST_USER_SUMMARY = useMemo<AppUserSummary>(
+    () => ({
+      uid: 'guest-local',
+      displayName: 'Mode Tamu (Lokal)',
+      email: 'lokal@tanpa-login',
+      emailVerified: false,
+      photoURL: null,
+      providerData: [],
+    }),
+    []
+  );
+
+  const isAdmin = !isGuestMode && isAdminUser(user);
+
+  const persistGuestWorkspace = useCallback(
+    (
+      nextWs: WorkspaceState,
+      nextPersonal?: { core: ManpowerPerson[]; nonCore: ManpowerPerson[] }
+    ) => {
+      try {
+        const rawPrev = localStorage.getItem('plan_liquid_guest_workspace_v2');
+        const parsedPrev = rawPrev ? JSON.parse(rawPrev) : {};
+        localStorage.setItem(
+          'plan_liquid_guest_workspace_v2',
+          JSON.stringify({
+            workspace: nextWs,
+            personalManpower: nextPersonal ?? parsedPrev.personalManpower ?? { core: [], nonCore: [] },
+          })
+        );
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    []
+  );
 
   const handleClearAuthFeedback = useCallback(() => {
     setLoginError(null);
     setLoginNotice(null);
   }, []);
+
+  const handleBypassLogin = useCallback(() => {
+    setLoginError(null);
+    setLoginNotice(null);
+    try {
+      sessionStorage.setItem('plan_liquid_guest_active', '1');
+    } catch {
+      // Ignore storage errors
+    }
+    setIsGuestMode(true);
+    setAccessStatus('approved');
+    setAccessRequestRecord(null);
+    setUserRole('Tamu');
+    setWorkspaceReady(false);
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    if (isGuestMode) {
+      try {
+        sessionStorage.removeItem('plan_liquid_guest_active');
+      } catch {
+        // Ignore storage errors
+      }
+      setIsGuestMode(false);
+      setWorkspace(null);
+      latestWorkspaceRef.current = null;
+      setActivePlanning(null);
+      setUserAiEntries([]);
+      setAiEntries([]);
+      setWorkspaceReady(false);
+      setAccessStatus('idle');
+      setUserRole('Pengawas');
+      setBaseMasterManpower({ core: [], nonCore: [], longShift: [] });
+      setPersonalManpower({ core: [], nonCore: [] });
+      setView('map');
+      return;
+    }
+    await signOutGoogle();
+  }, [isGuestMode]);
 
   const handleGoogleLogin = useCallback(async () => {
     setLoginLoading(true);
@@ -469,9 +554,10 @@ export const App: React.FC = () => {
     setAccessCheckLoading(true);
     setLoginError(null);
     try {
-      const record =
-        (await getAccessRequestStatus(user.uid)) ||
-        (await ensureEmailAccessRequest(user, pendingDisplayNameRef.current || undefined));
+      const record = isGoogleAuthUser(user)
+        ? await ensureGoogleAccessRecord(user)
+        : (await getAccessRequestStatus(user.uid)) ||
+          (await ensureEmailAccessRequest(user, pendingDisplayNameRef.current || undefined));
       setAccessRequestRecord(record);
       setAccessStatus(record.status);
     } catch (err) {
@@ -484,13 +570,16 @@ export const App: React.FC = () => {
   const loadAdminAccessQueue = useCallback(
     async (tab: AccessRequestStatus = 'pending', refreshCounts = true) => {
       if (!user || !isAdminUser(user)) return;
+      const reqId = ++accessQueueReqIdRef.current;
       setAccessRequestsTab(tab);
       setAccessRequestsLoading(true);
+      setAccessRequestsError(null);
       try {
         const [page, counts] = await Promise.all([
           listAccessRequestsPage(tab, { pageSize: 15 }),
           refreshCounts ? getAccessRequestStatusCounts() : Promise.resolve(null),
         ]);
+        if (reqId !== accessQueueReqIdRef.current) return;
         setAccessRequests(page.items);
         setAccessRequestsCursor(page.nextCursor);
         setAccessRequestsHasMore(page.hasMore);
@@ -498,9 +587,16 @@ export const App: React.FC = () => {
           setAccessRequestsCounts(counts);
         }
       } catch (err) {
+        if (reqId !== accessQueueReqIdRef.current) return;
         console.error('Failed loading access verification queue:', err);
+        setAccessRequests([]);
+        setAccessRequestsCursor(null);
+        setAccessRequestsHasMore(false);
+        setAccessRequestsError('Gagal memuat daftar akun. Tekan "Muat Ulang" untuk mencoba lagi.');
       } finally {
-        setAccessRequestsLoading(false);
+        if (reqId === accessQueueReqIdRef.current) {
+          setAccessRequestsLoading(false);
+        }
       }
     },
     [user]
@@ -597,48 +693,80 @@ export const App: React.FC = () => {
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       setAuthReady(true);
-      if (!firebaseUser) {
-        clearUserFirestoreCache();
-        setWorkspace(null);
-        latestWorkspaceRef.current = null;
-        setActivePlanning(null);
-        setUserAiEntries([]);
-        setAiEntries([]);
-        setWorkspaceReady(false);
-        setAccessStatus('idle');
-        setAccessRequestRecord(null);
-        setAccessRequests([]);
-        setAccessRequestsCursor(null);
-        setAccessRequestsHasMore(false);
-        setAccessRequestsCounts({ pending: 0, approved: 0, rejected: 0 });
-        setUserRole('Pengawas');
-        setBaseMasterManpower({ core: [], nonCore: [], longShift: [] });
-        setPersonalManpower({ core: [], nonCore: [] });
-        pendingDisplayNameRef.current = null;
-      } else if (isAdminUser(firebaseUser) || isGoogleAuthUser(firebaseUser)) {
-        setAccessStatus('approved');
-        setAccessRequestRecord(null);
-        setUserRole(isAdminUser(firebaseUser) ? 'Admin' : 'Pengawas');
-      } else {
-        setAccessStatus('checking');
-        setUserRole('Pengawas');
+      if (firebaseUser) {
+        try {
+          sessionStorage.removeItem('plan_liquid_guest_active');
+        } catch {
+          // Ignore storage errors
+        }
+        setIsGuestMode(false);
+        if (isAdminUser(firebaseUser)) {
+          setAccessStatus('approved');
+          setAccessRequestRecord(null);
+          setUserRole('Admin');
+        } else {
+          setAccessStatus('checking');
+          setUserRole('Pengawas');
+        }
+        return;
       }
+
+      const activeGuest = (() => {
+        try {
+          return sessionStorage.getItem('plan_liquid_guest_active') === '1';
+        } catch {
+          return false;
+        }
+      })();
+      if (activeGuest) {
+        setIsGuestMode(true);
+        setAccessStatus('approved');
+        setUserRole('Tamu');
+        return;
+      }
+
+      clearUserFirestoreCache();
+      setWorkspace(null);
+      latestWorkspaceRef.current = null;
+      setActivePlanning(null);
+      setUserAiEntries([]);
+      setAiEntries([]);
+      setWorkspaceReady(false);
+      setAccessStatus('idle');
+      setAccessRequestRecord(null);
+      setAccessRequests([]);
+      setAccessRequestsCursor(null);
+      setAccessRequestsHasMore(false);
+      setAccessRequestsError(null);
+      setAccessRequestsLoading(false);
+      setAccessRequestsCounts({ pending: 0, approved: 0, rejected: 0 });
+      setUserRole('Pengawas');
+      setBaseMasterManpower({ core: [], nonCore: [], longShift: [] });
+      setPersonalManpower({ core: [], nonCore: [] });
+      pendingDisplayNameRef.current = null;
     });
     return () => unsub();
   }, []);
 
-  // Check admin approval status for Email/Password users before opening workspace
+  // Check access status for non-admin accounts (Google + Email/Password) before opening workspace
   useEffect(() => {
     if (!user) return;
-    if (isAdminUser(user) || isGoogleAuthUser(user)) {
+    if (isAdminUser(user)) {
       setAccessStatus('approved');
       return;
     }
 
     let cancelled = false;
-    const verifyEmailUser = async () => {
+    const verifyUserAccess = async () => {
       setAccessStatus('checking');
       try {
+        if (isGoogleAuthUser(user)) {
+          const record = await ensureGoogleAccessRecord(user);
+          if (cancelled) return;
+          setAccessRequestRecord(record);
+          setAccessStatus(record.status);
+          return;
+        }
         const record = await ensureEmailAccessRequest(
           user,
           pendingDisplayNameRef.current || undefined
@@ -648,7 +776,7 @@ export const App: React.FC = () => {
         setAccessRequestRecord(record);
         setAccessStatus(record.status);
       } catch (err) {
-        console.error('Failed verifying email access request:', err);
+        console.error('Failed verifying account access request:', err);
         if (!cancelled) {
           setAccessStatus('pending');
           setLoginError('Gagal memeriksa status verifikasi. Tekan "Periksa Status Verifikasi" untuk mencoba lagi.');
@@ -656,11 +784,143 @@ export const App: React.FC = () => {
       }
     };
 
-    void verifyEmailUser();
+    void verifyUserAccess();
     return () => {
       cancelled = true;
     };
   }, [user]);
+
+  // Local-only bootstrap for Bypass / Guest mode (never calls Firestore)
+  useEffect(() => {
+    if (!isGuestMode || user) return;
+    let cancelled = false;
+
+    const bootstrapGuestData = async () => {
+      setWorkspaceReady(false);
+      try {
+        const baseUrl = import.meta.env.BASE_URL || './';
+        const mapRes = await fetch(`${baseUrl}data/map.json`);
+        const rawMap = mapRes.ok ? await mapRes.json() : {};
+
+        const seedMap = parseRawMapJson(rawMap);
+        const emptyMasterManpower: MasterManpowerData = {
+          core: [],
+          nonCore: [],
+          longShift: [],
+        };
+        const emptyRoster: ManpowerRosterStrings = {
+          core: [],
+          ot: [],
+          ww: [],
+          nonCore: [],
+          qcPassed: [],
+        };
+        const canonicalAi = buildCanonicalMasterAiLearning(seedMap.machines, seedMap.cqis);
+
+        let savedGuestWs: WorkspaceState | null = null;
+        let savedGuestPersonal: { core: ManpowerPerson[]; nonCore: ManpowerPerson[] } = {
+          core: [],
+          nonCore: [],
+        };
+        try {
+          const rawSaved = localStorage.getItem('plan_liquid_guest_workspace_v2');
+          if (rawSaved) {
+            const parsed = JSON.parse(rawSaved);
+            if (parsed?.workspace && typeof parsed.workspace === 'object') {
+              savedGuestWs = parsed.workspace as WorkspaceState;
+            }
+            if (parsed?.personalManpower && typeof parsed.personalManpower === 'object') {
+              savedGuestPersonal = {
+                core: Array.isArray(parsed.personalManpower.core) ? parsed.personalManpower.core : [],
+                nonCore: Array.isArray(parsed.personalManpower.nonCore) ? parsed.personalManpower.nonCore : [],
+              };
+            }
+          }
+        } catch {
+          // Ignore malformed localStorage cache
+        }
+
+        if (cancelled) return;
+
+        const baseWs: WorkspaceState = {
+          userId: 'guest-local',
+          machinesStatus: {},
+          cqisStatus: {},
+          customMapNodes: {},
+          manpower: emptyRoster,
+          nclsCount: 0,
+          milStd: '',
+          supportFg: '',
+          selectedDate: new Date().toISOString().slice(0, 10),
+          selectedShift: 1,
+          hasActivePlanning: false,
+          activePlanning: {},
+          masterSpreadsheetId: '',
+          masterSpreadsheetUrl: '',
+          masterSpreadsheetTitle: '',
+        };
+
+        const normalizedWs: WorkspaceState = savedGuestWs
+          ? {
+              ...baseWs,
+              ...savedGuestWs,
+              userId: 'guest-local',
+              manpower: {
+                core: Array.isArray(savedGuestWs.manpower?.core)
+                  ? savedGuestWs.manpower.core
+                  : [],
+                ot: Array.isArray(savedGuestWs.manpower?.ot)
+                  ? savedGuestWs.manpower.ot
+                  : [],
+                ww: Array.isArray(savedGuestWs.manpower?.ww)
+                  ? savedGuestWs.manpower.ww
+                  : [],
+                nonCore: Array.isArray(savedGuestWs.manpower?.nonCore)
+                  ? savedGuestWs.manpower.nonCore
+                  : [],
+                qcPassed: Array.isArray(savedGuestWs.manpower?.qcPassed)
+                  ? savedGuestWs.manpower.qcPassed
+                  : [],
+              },
+            }
+          : baseWs;
+
+        setBaseMapData(seedMap);
+        setBaseMasterManpower(emptyMasterManpower);
+        setPersonalManpower(savedGuestPersonal);
+        setMapData(applyWorkspaceToMapData(seedMap, normalizedWs));
+        setWorkspace(normalizedWs);
+        latestWorkspaceRef.current = normalizedWs;
+
+        if (
+          normalizedWs.hasActivePlanning &&
+          normalizedWs.activePlanning &&
+          Array.isArray((normalizedWs.activePlanning as unknown as ActivePlanning).slots)
+        ) {
+          setActivePlanning(normalizedWs.activePlanning as unknown as ActivePlanning);
+        } else {
+          setActivePlanning(null);
+        }
+
+        const mergedAi = mergeAiLearningEntries(canonicalAi, []);
+        setMasterAiEntries(canonicalAi);
+        setUserAiEntries([]);
+        setAiEntries(mergedAi);
+        setLearnedPairs(mergedAi);
+        setWorkspaceReady(true);
+      } catch (err) {
+        console.error('Guest bootstrap error:', err);
+        if (!cancelled) {
+          setWorkspaceReady(true);
+        }
+      }
+    };
+
+    void bootstrapGuestData();
+    return () => {
+      cancelled = true;
+    };
+  }, [isGuestMode, user]);
 
   // Initialize user profile, read-only canonical master_data (admin seeds if needed),
   // batched workspace + manpower bundle, and paginated top AI learning entries
@@ -833,9 +1093,9 @@ export const App: React.FC = () => {
   const handleUpdateMapData = useCallback(
     (nextMap: FullMapData, clearedPlan: boolean) => {
       setMapData(nextMap);
-      if (!user) return;
+      if (!user && !isGuestMode) return;
 
-      const userIsAdmin = isAdminUser(user);
+      const userIsAdmin = !isGuestMode && isAdminUser(user);
       const structureChanged = hasMapStructureChanged(nextMap, baseMapData);
       let nextCustomNodesPatch: Record<string, unknown> | undefined;
 
@@ -846,7 +1106,7 @@ export const App: React.FC = () => {
           labels: nextMap.labels,
           lines: nextMap.lines,
         };
-        if (userIsAdmin) {
+        if (userIsAdmin && user) {
           setBaseMapData(cleanLayout);
           nextCustomNodesPatch = {};
           void saveMasterMap(user.uid, cleanLayout).catch((err) => {
@@ -888,17 +1148,22 @@ export const App: React.FC = () => {
           hasActivePlanning: Boolean(nextPlan && nextPlan.slots.length > 0),
           activePlanning: nextPlan ? (nextPlan as unknown as Record<string, unknown>) : {},
         };
-        scheduleWorkspaceSave(nextWs, user.uid);
+        if (isGuestMode || !user) {
+          latestWorkspaceRef.current = nextWs;
+          persistGuestWorkspace(nextWs);
+        } else {
+          scheduleWorkspaceSave(nextWs, user.uid);
+        }
         return nextWs;
       });
     },
-    [user, baseMapData, activePlanning, scheduleWorkspaceSave]
+    [user, isGuestMode, baseMapData, activePlanning, scheduleWorkspaceSave, persistGuestWorkspace]
   );
 
-  // Persist custom manpower additions strictly inside the active user's account (users/{uid}/manpower/roster)
+  // Persist custom manpower additions strictly inside the active user's account (or localStorage in guest mode)
   const handleAddPersonalManpower = useCallback(
     (type: 'core' | 'nonCore', person: ManpowerPerson) => {
-      if (!user) return;
+      if (!user && !isGuestMode) return;
       const cleanName = person.name.trim();
       if (!cleanName) return;
       setPersonalManpower((prev) => {
@@ -914,18 +1179,24 @@ export const App: React.FC = () => {
           ...prev,
           [type]: nextList,
         };
-        void saveUserCustomManpowerRoster(user.uid, nextPersonal).catch((err) => {
-          console.error('Failed saving personal manpower roster:', err);
-        });
+        if (isGuestMode || !user) {
+          if (latestWorkspaceRef.current) {
+            persistGuestWorkspace(latestWorkspaceRef.current, nextPersonal);
+          }
+        } else {
+          void saveUserCustomManpowerRoster(user.uid, nextPersonal).catch((err) => {
+            console.error('Failed saving personal manpower roster:', err);
+          });
+        }
         return nextPersonal;
       });
     },
-    [user]
+    [user, isGuestMode, persistGuestWorkspace]
   );
 
   const handleRemovePersonalManpower = useCallback(
     (type: 'core' | 'nonCore', personName: string) => {
-      if (!user) return;
+      if (!user && !isGuestMode) return;
       const cleanLower = personName.trim().toLowerCase();
       if (!cleanLower) return;
       setPersonalManpower((prev) => {
@@ -936,13 +1207,19 @@ export const App: React.FC = () => {
           ...prev,
           [type]: nextList,
         };
-        void saveUserCustomManpowerRoster(user.uid, nextPersonal).catch((err) => {
-          console.error('Failed removing personal manpower roster:', err);
-        });
+        if (isGuestMode || !user) {
+          if (latestWorkspaceRef.current) {
+            persistGuestWorkspace(latestWorkspaceRef.current, nextPersonal);
+          }
+        } else {
+          void saveUserCustomManpowerRoster(user.uid, nextPersonal).catch((err) => {
+            console.error('Failed removing personal manpower roster:', err);
+          });
+        }
         return nextPersonal;
       });
     },
-    [user]
+    [user, isGuestMode, persistGuestWorkspace]
   );
 
   const handleUpdateManpowerState = useCallback(
@@ -954,7 +1231,7 @@ export const App: React.FC = () => {
       selectedDate?: string;
       selectedShift?: number;
     }) => {
-      if (!user) return;
+      if (!user && !isGuestMode) return;
       setWorkspace((prev) => {
         const baseWs = prev || latestWorkspaceRef.current;
         if (!baseWs) return prev;
@@ -967,17 +1244,22 @@ export const App: React.FC = () => {
           selectedDate: patch.selectedDate ?? baseWs.selectedDate,
           selectedShift: patch.selectedShift ?? baseWs.selectedShift,
         };
-        scheduleWorkspaceSave(nextWs, user.uid);
+        if (isGuestMode || !user) {
+          latestWorkspaceRef.current = nextWs;
+          persistGuestWorkspace(nextWs);
+        } else {
+          scheduleWorkspaceSave(nextWs, user.uid);
+        }
         return nextWs;
       });
     },
-    [user, scheduleWorkspaceSave]
+    [user, isGuestMode, scheduleWorkspaceSave, persistGuestWorkspace]
   );
 
   const handleUpdateActivePlanning = useCallback(
     (nextPlan: ActivePlanning | null) => {
       setActivePlanning(nextPlan);
-      if (!user) return;
+      if (!user && !isGuestMode) return;
       setWorkspace((prev) => {
         const baseWs = prev || latestWorkspaceRef.current;
         if (!baseWs) return prev;
@@ -988,11 +1270,16 @@ export const App: React.FC = () => {
           hasActivePlanning: Boolean(nextPlan && nextPlan.slots.length > 0),
           activePlanning: nextPlan ? (nextPlan as unknown as Record<string, unknown>) : {},
         };
-        scheduleWorkspaceSave(nextWs, user.uid);
+        if (isGuestMode || !user) {
+          latestWorkspaceRef.current = nextWs;
+          persistGuestWorkspace(nextWs);
+        } else {
+          scheduleWorkspaceSave(nextWs, user.uid);
+        }
         return nextWs;
       });
     },
-    [user, scheduleWorkspaceSave]
+    [user, isGuestMode, scheduleWorkspaceSave, persistGuestWorkspace]
   );
 
   const handleEnableCqiOnMap = useCallback(
@@ -1007,7 +1294,12 @@ export const App: React.FC = () => {
 
   const handleValidateAndSavePlan = useCallback(
     async (plan: ActivePlanning, textOutput: string) => {
-      if (!user) return;
+      if (isGuestMode || !user) {
+        if (latestWorkspaceRef.current) {
+          persistGuestWorkspace(latestWorkspaceRef.current);
+        }
+        return;
+      }
       const runningMacs = mapData.machines.filter((m) => m.status === 'RUNNING');
       try {
         const { nextUserAiEntries } = await savePlanningAndLearnBatch(
@@ -1027,11 +1319,11 @@ export const App: React.FC = () => {
         console.error('Failed saving planning:', err);
       }
     },
-    [user, mapData.machines, userAiEntries, baseMapData.machines, masterAiEntries]
+    [user, isGuestMode, mapData.machines, userAiEntries, baseMapData.machines, masterAiEntries, persistGuestWorkspace]
   );
 
   // Loading gate
-  if (!authReady) {
+  if (!authReady && !isGuestMode) {
     return (
       <div className="auth-gate-screen">
         <div className="auth-gate-card">
@@ -1050,7 +1342,7 @@ export const App: React.FC = () => {
   }
 
   // Login / Register Gate
-  if (!user) {
+  if (!user && !isGuestMode) {
     return (
       <GoogleLoginGate
         loading={loginLoading}
@@ -1060,6 +1352,7 @@ export const App: React.FC = () => {
         onToggleTheme={handleToggleTheme}
         onClearFeedback={handleClearAuthFeedback}
         onLogin={() => void handleGoogleLogin()}
+        onBypassLogin={handleBypassLogin}
         onLoginEmail={handleEmailLogin}
         onRegisterEmail={handleEmailRegister}
         onResetPassword={handleResetPassword}
@@ -1068,7 +1361,7 @@ export const App: React.FC = () => {
   }
 
   // Mandatory Admin Verification Gate for Email/Password users
-  if (accessStatus !== 'approved') {
+  if (!isGuestMode && accessStatus !== 'approved') {
     const gateStatus: 'checking' | 'pending' | 'rejected' =
       accessStatus === 'rejected'
         ? 'rejected'
@@ -1082,15 +1375,16 @@ export const App: React.FC = () => {
         theme={theme}
         onToggleTheme={handleToggleTheme}
         onLogin={() => void handleGoogleLogin()}
+        onBypassLogin={handleBypassLogin}
         verificationView={{
           status: gateStatus,
-          email: accessRequestRecord?.email || user.email || '',
-          displayName: accessRequestRecord?.displayName || user.displayName || 'Operator',
+          email: accessRequestRecord?.email || user?.email || '',
+          displayName: accessRequestRecord?.displayName || user?.displayName || 'Operator',
           role: accessRequestRecord?.role || 'Pengawas',
           note: accessRequestRecord?.note || '',
           checking: accessCheckLoading,
           onRefresh: () => void handleRefreshAccessStatus(),
-          onSignOut: () => void signOutGoogle(),
+          onSignOut: () => void handleSignOut(),
         }}
       />
     );
@@ -1105,7 +1399,9 @@ export const App: React.FC = () => {
           </div>
           <div className="auth-gate-brand">PLAN LIQUID 3</div>
           <p className="auth-gate-subtitle">
-            Menyiapkan database plan-quality &amp; data planning Anda...
+            {isGuestMode
+              ? 'Menyiapkan data default lokal (Mode Tamu)...'
+              : 'Menyiapkan database plan-quality & data planning Anda...'}
           </p>
           <div className="auth-loading-spinner-row" role="status" aria-live="polite">
             <span className="auth-loading-spinner" aria-hidden="true" />
@@ -1116,12 +1412,14 @@ export const App: React.FC = () => {
     );
   }
 
+  const activeDisplayUser: AppUserSummary = user || GUEST_USER_SUMMARY;
+
   return (
     <>
       {view === 'map' ? (
         <LiveMapView
-          user={user}
-          userRole={userRole}
+          user={activeDisplayUser}
+          userRole={isGuestMode ? 'Tamu' : userRole}
           theme={theme}
           mapData={mapData}
           activePlanning={activePlanning}
@@ -1131,16 +1429,17 @@ export const App: React.FC = () => {
           accessRequestsHasMore={accessRequestsHasMore}
           accessRequestsLoading={accessRequestsLoading}
           accessRequestsLoadingMore={accessRequestsLoadingMore}
+          accessRequestsError={accessRequestsError}
           accessReviewBusyId={accessReviewBusyId}
-          onLoadAccessRequests={(tab) => void loadAdminAccessQueue(tab, true)}
-          onLoadMoreAccessRequests={() => void loadMoreAdminAccessRequests()}
+          onLoadAccessRequests={loadAdminAccessQueue}
+          onLoadMoreAccessRequests={loadMoreAdminAccessRequests}
           onReviewAccessRequest={(targetId, nextStatus) =>
             void handleReviewAccessRequest(targetId, nextStatus)
           }
           onUpdateMapData={handleUpdateMapData}
           onGoToConfig={() => setView('config')}
           onToggleTheme={handleToggleTheme}
-          onSignOut={() => void signOutGoogle()}
+          onSignOut={() => void handleSignOut()}
         />
       ) : (
         <ConfigWorkspaceView
