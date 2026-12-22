@@ -2,13 +2,19 @@ import { User } from 'firebase/auth';
 import {
   collection,
   doc,
+  DocumentData,
+  documentId,
+  getCountFromServer,
   getDoc,
   getDocs,
   limit,
   orderBy,
   query,
+  QueryConstraint,
+  QueryDocumentSnapshot,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
@@ -46,22 +52,6 @@ import {
   WorkspaceState,
 } from '../types/planning';
 
-const LEGACY_SEED_PLAN_IDS = new Set([
-  'planning-2026-09-15-shift1',
-  'planning-2026-09-16-shift1',
-  'planning-2026-09-17-shift1',
-  'planning-2026-09-18-shift1',
-  'planning-2026-09-19-shift1',
-  'planning-2026-09-20-shift1',
-  'planning-2026-09-21-shift1',
-  'planning-2026-09-22-shift1',
-  'planning-2026-09-23-shift1',
-  'planning-2026-09-24-shift1',
-  'planning-2026-09-25-shift1',
-  'planning-2026-09-29-shift3',
-  'planning-2026-10-01-shift3',
-]);
-
 const LEGACY_SEED_DATES = new Set([
   '2026-09-15',
   '2026-09-16',
@@ -77,6 +67,63 @@ const LEGACY_SEED_DATES = new Set([
   '2026-09-29',
   '2026-10-01',
 ]);
+
+// ============================================================================
+// In-Memory Session Cache (Eliminates redundant pre-write getDoc reads & no-ops)
+// ============================================================================
+interface CachedUserWriteState {
+  workspaceExists: boolean;
+  coreExists: boolean;
+  nonCoreExists: boolean;
+  rosterExists: boolean;
+  lastMapJson?: string;
+  lastManpowerJson?: string;
+  lastPlanningJson?: string;
+  lastCoreJson?: string;
+  lastNonCoreJson?: string;
+  lastRosterJson?: string;
+  savedPlanningIds: Set<string>;
+}
+
+const sessionWriteCache = new Map<string, CachedUserWriteState>();
+let masterMapExistsCache: boolean | null = null;
+
+function getOrCreateSessionCache(uid: string): CachedUserWriteState {
+  let entry = sessionWriteCache.get(uid);
+  if (!entry) {
+    entry = {
+      workspaceExists: false,
+      coreExists: false,
+      nonCoreExists: false,
+      rosterExists: false,
+      savedPlanningIds: new Set<string>(),
+    };
+    sessionWriteCache.set(uid, entry);
+  }
+  return entry;
+}
+
+export function clearUserFirestoreCache(uid?: string): void {
+  if (uid) {
+    sessionWriteCache.delete(uid);
+  } else {
+    sessionWriteCache.clear();
+    masterMapExistsCache = null;
+  }
+}
+
+function isMissingIndexError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  return (
+    code === 'failed-precondition' ||
+    msg.includes('requires an index') ||
+    msg.includes('failed-precondition')
+  );
+}
 
 function sanitizeId(raw: string): string {
   const cleaned = String(raw || '')
@@ -98,7 +145,7 @@ function cleanStringArray(arr: unknown, maxItems = 60, maxLen = 100): string[] {
     .slice(0, maxItems);
 }
 
-function sanitizeMachineForMaster(m: MachineNode & { qtytimbang?: number }) {
+export function sanitizeMachineForMaster(m: MachineNode & { qtytimbang?: number }) {
   const row = Number(m.row ?? m.position?.row ?? 0);
   const col = Number(m.col ?? m.position?.col ?? 0);
   return {
@@ -115,7 +162,7 @@ function sanitizeMachineForMaster(m: MachineNode & { qtytimbang?: number }) {
   };
 }
 
-function sanitizeCqiForMaster(c: CqiNode & { priority?: string[] }) {
+export function sanitizeCqiForMaster(c: CqiNode & { priority?: string[] }) {
   const row = Number(c.row ?? c.position?.row ?? 0);
   const col = Number(c.col ?? c.position?.col ?? 0);
   return {
@@ -131,7 +178,7 @@ function sanitizeCqiForMaster(c: CqiNode & { priority?: string[] }) {
   };
 }
 
-function sanitizeLabelForMaster(l: LabelNode) {
+export function sanitizeLabelForMaster(l: LabelNode) {
   return {
     id: clampStr(l.id, 60),
     name: clampStr(l.name, 120),
@@ -143,7 +190,7 @@ function sanitizeLabelForMaster(l: LabelNode) {
   };
 }
 
-function sanitizeLineBoxForMaster(ln: MasterMapLineBox) {
+export function sanitizeLineBoxForMaster(ln: MasterMapLineBox) {
   return {
     id: clampStr(ln.id, 60),
     name: clampStr(ln.name, 80),
@@ -154,6 +201,30 @@ function sanitizeLineBoxForMaster(ln: MasterMapLineBox) {
     borderColor: clampStr(ln.borderColor || '#3b82f6', 30),
     textColor: clampStr(ln.textColor || '#60a5fa', 30),
   };
+}
+
+export function sanitizeCustomMapNodes(raw: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object') return {};
+  const typed = raw as {
+    machines?: (MachineNode & { qtytimbang?: number })[];
+    cqis?: (CqiNode & { priority?: string[] })[];
+    labels?: LabelNode[];
+    lines?: MasterMapLineBox[];
+  };
+  const next: Record<string, unknown> = {};
+  if (Array.isArray(typed.machines) && typed.machines.length > 0) {
+    next.machines = typed.machines.slice(0, 250).map(sanitizeMachineForMaster);
+  }
+  if (Array.isArray(typed.cqis) && typed.cqis.length > 0) {
+    next.cqis = typed.cqis.slice(0, 60).map(sanitizeCqiForMaster);
+  }
+  if (Array.isArray(typed.labels) && typed.labels.length > 0) {
+    next.labels = typed.labels.slice(0, 100).map(sanitizeLabelForMaster);
+  }
+  if (Array.isArray(typed.lines) && typed.lines.length > 0) {
+    next.lines = typed.lines.slice(0, 40).map(sanitizeLineBoxForMaster);
+  }
+  return next;
 }
 
 function sanitizePersonForMaster(p: ManpowerPerson): ManpowerPerson {
@@ -184,11 +255,14 @@ async function readLegacyMasterManpower(): Promise<Partial<MasterManpowerDoc> | 
       return snap.data() as MasterManpowerDoc;
     }
   } catch {
-    // Legacy doc absent or skipped cleanly
+    // Legacy doc absent or restricted to admin
   }
   return null;
 }
 
+// ============================================================================
+// Shared Canonical Master Data (Read-Only for Pengawas, Writable Only by Admin)
+// ============================================================================
 export async function loadOrSeedMasterMap(
   uid: string,
   seedMap: {
@@ -196,7 +270,8 @@ export async function loadOrSeedMasterMap(
     cqis: (CqiNode & { priority?: string[] })[];
     labels: LabelNode[];
     lines: MasterMapLineBox[];
-  }
+  },
+  isAdmin = false
 ): Promise<{
   machines: (MachineNode & { qtytimbang?: number })[];
   cqis: (CqiNode & { priority?: string[] })[];
@@ -208,6 +283,7 @@ export async function loadOrSeedMasterMap(
   try {
     const snap = await getDoc(ref);
     if (snap.exists()) {
+      masterMapExistsCache = true;
       const data = snap.data() as MasterMapDoc;
       return {
         machines: Array.isArray(data.machines) && data.machines.length > 0 ? data.machines : seedMap.machines,
@@ -217,6 +293,7 @@ export async function loadOrSeedMasterMap(
       };
     }
 
+    masterMapExistsCache = false;
     const sanitizedPayload = {
       masterId: 'map' as const,
       machines: (seedMap.machines || []).slice(0, 250).map(sanitizeMachineForMaster),
@@ -227,7 +304,12 @@ export async function loadOrSeedMasterMap(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    await setDoc(ref, sanitizedPayload);
+
+    if (isAdmin) {
+      await setDoc(ref, sanitizedPayload);
+      masterMapExistsCache = true;
+    }
+
     return {
       machines: sanitizedPayload.machines,
       cqis: sanitizedPayload.cqis,
@@ -235,7 +317,7 @@ export async function loadOrSeedMasterMap(
       lines: sanitizedPayload.lines,
     };
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    handleFirestoreError(error, isAdmin ? OperationType.WRITE : OperationType.GET, path);
   }
 }
 
@@ -251,7 +333,10 @@ export async function saveMasterMap(
   const path = 'master_data/map';
   const ref = doc(db, 'master_data', 'map');
   try {
-    const snap = await getDoc(ref);
+    if (masterMapExistsCache === null) {
+      const snap = await getDoc(ref);
+      masterMapExistsCache = snap.exists();
+    }
     const body = {
       masterId: 'map' as const,
       machines: (nextMap.machines || []).slice(0, 250).map(sanitizeMachineForMaster),
@@ -261,8 +346,9 @@ export async function saveMasterMap(
       updatedBy: uid,
       updatedAt: serverTimestamp(),
     };
-    if (!snap.exists()) {
+    if (!masterMapExistsCache) {
       await setDoc(ref, { ...body, createdAt: serverTimestamp() });
+      masterMapExistsCache = true;
     } else {
       await updateDoc(ref, body);
     }
@@ -273,7 +359,8 @@ export async function saveMasterMap(
 
 export async function loadOrSeedMasterManpowerCore(
   uid: string,
-  seedCore: ManpowerPerson[]
+  seedCore: ManpowerPerson[],
+  isAdmin = false
 ): Promise<ManpowerPerson[]> {
   const path = 'master_data/manpower_core';
   const ref = doc(db, 'master_data', 'manpower_core');
@@ -284,7 +371,10 @@ export async function loadOrSeedMasterManpowerCore(
       return Array.isArray(data.core) && data.core.length > 0 ? data.core : seedCore;
     }
 
-    // Preserve any existing additions from legacy combined master_data/manpower during split
+    if (!isAdmin) {
+      return seedCore;
+    }
+
     const legacy = await readLegacyMasterManpower();
     const initialCore =
       legacy && Array.isArray(legacy.core) && legacy.core.length > 0 ? legacy.core : seedCore;
@@ -299,14 +389,15 @@ export async function loadOrSeedMasterManpowerCore(
     await setDoc(ref, sanitizedPayload);
     return sanitizedPayload.core;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    handleFirestoreError(error, isAdmin ? OperationType.WRITE : OperationType.GET, path);
   }
 }
 
 export async function loadOrSeedMasterManpowerNonCore(
   uid: string,
   seedNonCore: ManpowerPerson[],
-  seedLongShift: ManpowerPerson[]
+  seedLongShift: ManpowerPerson[],
+  isAdmin = false
 ): Promise<{ nonCore: ManpowerPerson[]; longShift: ManpowerPerson[] }> {
   const path = 'master_data/manpower_non_core';
   const ref = doc(db, 'master_data', 'manpower_non_core');
@@ -320,7 +411,10 @@ export async function loadOrSeedMasterManpowerNonCore(
       };
     }
 
-    // Preserve any existing additions from legacy combined master_data/manpower during split
+    if (!isAdmin) {
+      return { nonCore: seedNonCore, longShift: seedLongShift };
+    }
+
     const legacy = await readLegacyMasterManpower();
     const initialNonCore =
       legacy && Array.isArray(legacy.nonCore) && legacy.nonCore.length > 0
@@ -343,14 +437,15 @@ export async function loadOrSeedMasterManpowerNonCore(
       longShift: sanitizedPayload.longShift,
     };
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    handleFirestoreError(error, isAdmin ? OperationType.WRITE : OperationType.GET, path);
   }
 }
 
 export async function loadOrSeedMasterAiLearning(
   uid: string,
   machines: MachineNode[],
-  cqis: CqiNode[]
+  cqis: CqiNode[],
+  isAdmin = false
 ): Promise<MasterAiLearningEntry[]> {
   const path = 'master_data/ai_learning';
   const ref = doc(db, 'master_data', 'ai_learning');
@@ -367,33 +462,40 @@ export async function loadOrSeedMasterAiLearning(
       ) {
         return data.entries;
       }
-      await updateDoc(ref, {
+      if (isAdmin) {
+        await updateDoc(ref, {
+          priorityRule: '1_CORE_4_MACHINES',
+          maxCoreMachines: 4,
+          maxWithNonCore: 6,
+          entries: canonical.slice(0, 250),
+          updatedBy: uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return canonical;
+    }
+
+    if (isAdmin) {
+      await setDoc(ref, {
+        masterId: 'ai_learning' as const,
         priorityRule: '1_CORE_4_MACHINES',
         maxCoreMachines: 4,
         maxWithNonCore: 6,
         entries: canonical.slice(0, 250),
         updatedBy: uid,
+        createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      return canonical;
     }
-
-    await setDoc(ref, {
-      masterId: 'ai_learning' as const,
-      priorityRule: '1_CORE_4_MACHINES',
-      maxCoreMachines: 4,
-      maxWithNonCore: 6,
-      entries: canonical.slice(0, 250),
-      updatedBy: uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
     return canonical;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    handleFirestoreError(error, isAdmin ? OperationType.WRITE : OperationType.GET, path);
   }
 }
 
+// ============================================================================
+// Planning Serialization
+// ============================================================================
 export function buildPlanningDocId(date: string, shift: number): string {
   return sanitizeId(`planning-${date || 'unknown'}-shift${shift || 1}`);
 }
@@ -465,6 +567,9 @@ export function serializeActivePlanningToRecord(
   };
 }
 
+// ============================================================================
+// Private Per-User Profile
+// ============================================================================
 export async function ensureUserProfileAndMigrate(
   user: User
 ): Promise<{ profile: UserProfile }> {
@@ -481,16 +586,12 @@ export async function ensureUserProfileAndMigrate(
       const nextEmail = clampStr(user.email || data.email, 320);
       const nextName = clampStr(user.displayName || data.displayName || 'Operator', 160);
       const nextPhoto = clampStr(user.photoURL || data.photoURL || '', 500);
-      const nextRole: UserRole = isAdminUser(user)
-        ? 'Admin'
-        : data.role === 'Pengawas'
-        ? 'Pengawas'
-        : 'Pengawas';
+      const nextRole: UserRole = isAdminUser(user) ? 'Admin' : 'Pengawas';
       const needsUpdate =
         nextEmail !== data.email ||
         nextName !== data.displayName ||
         nextPhoto !== data.photoURL ||
-        data.role !== nextRole ||
+        (isAdminUser(user) && data.role !== nextRole) ||
         !data.migratedLocalHistory;
 
       if (needsUpdate) {
@@ -501,7 +602,7 @@ export async function ensureUserProfileAndMigrate(
           migratedLocalHistory: true,
           updatedAt: serverTimestamp(),
         };
-        if (data.role !== nextRole) {
+        if (isAdminUser(user) && data.role !== nextRole) {
           patch.role = nextRole;
         }
         await updateDoc(doc(db, 'users', uid), patch);
@@ -510,12 +611,11 @@ export async function ensureUserProfileAndMigrate(
           email: nextEmail,
           displayName: nextName,
           photoURL: nextPhoto,
-          role: nextRole,
+          role: isAdminUser(user) ? nextRole : data.role,
           migratedLocalHistory: true,
         };
       }
     } else {
-      // Every new user receives role 'Pengawas' automatically (Admin only for verified admin email)
       const newProfile = {
         userId: uid,
         email: clampStr(user.email || '', 320),
@@ -569,80 +669,6 @@ export function buildDefaultWorkspaceState(
   };
 }
 
-export async function saveUserManpowerCore(
-  uid: string,
-  data: { core: string[]; ot: string[]; ww: string[] }
-): Promise<void> {
-  const path = `users/${uid}/manpower/core`;
-  const ref = doc(db, 'users', uid, 'manpower', 'core');
-  try {
-    const snap = await getDoc(ref);
-    const payload = {
-      userId: uid,
-      category: 'core' as const,
-      core: cleanStringArray(data.core, 60, 100),
-      ot: cleanStringArray(data.ot, 60, 100),
-      ww: cleanStringArray(data.ww, 60, 100),
-      updatedAt: serverTimestamp(),
-    };
-    if (!snap.exists()) {
-      await setDoc(ref, { ...payload, createdAt: serverTimestamp() });
-    } else {
-      const prev = snap.data() as UserManpowerCoreDoc;
-      const unchanged =
-        JSON.stringify(prev.core || []) === JSON.stringify(payload.core) &&
-        JSON.stringify(prev.ot || []) === JSON.stringify(payload.ot) &&
-        JSON.stringify(prev.ww || []) === JSON.stringify(payload.ww);
-      if (unchanged) return;
-      await updateDoc(ref, payload);
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export async function saveUserManpowerNonCore(
-  uid: string,
-  data: {
-    nonCore: string[];
-    qcPassed: string[];
-    nclsCount: number;
-    milStd: string;
-    supportFg: string;
-  }
-): Promise<void> {
-  const path = `users/${uid}/manpower/non_core`;
-  const ref = doc(db, 'users', uid, 'manpower', 'non_core');
-  try {
-    const snap = await getDoc(ref);
-    const payload = {
-      userId: uid,
-      category: 'non_core' as const,
-      nonCore: cleanStringArray(data.nonCore, 60, 100),
-      qcPassed: cleanStringArray(data.qcPassed, 60, 100),
-      nclsCount: Math.min(50, Math.max(0, Number(data.nclsCount || 0))),
-      milStd: clampStr(data.milStd ?? '', 100),
-      supportFg: clampStr(data.supportFg ?? '', 100),
-      updatedAt: serverTimestamp(),
-    };
-    if (!snap.exists()) {
-      await setDoc(ref, { ...payload, createdAt: serverTimestamp() });
-    } else {
-      const prev = snap.data() as UserManpowerNonCoreDoc;
-      const unchanged =
-        JSON.stringify(prev.nonCore || []) === JSON.stringify(payload.nonCore) &&
-        JSON.stringify(prev.qcPassed || []) === JSON.stringify(payload.qcPassed) &&
-        Number(prev.nclsCount ?? 0) === payload.nclsCount &&
-        (prev.milStd ?? '') === payload.milStd &&
-        (prev.supportFg ?? '') === payload.supportFg;
-      if (unchanged) return;
-      await updateDoc(ref, payload);
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
 export function mergeManpowerRosterLists(
   baseList: ManpowerPerson[],
   personalList: ManpowerPerson[]
@@ -659,88 +685,95 @@ export function mergeManpowerRosterLists(
   return Array.from(merged.values());
 }
 
-export async function loadUserCustomManpowerRoster(
-  uid: string
-): Promise<{ core: ManpowerPerson[]; nonCore: ManpowerPerson[] }> {
-  const path = `users/${uid}/manpower/roster`;
-  const ref = doc(db, 'users', uid, 'manpower', 'roster');
-  try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      const data = snap.data() as UserManpowerRosterDoc;
-      return {
-        core: Array.isArray(data.core)
-          ? data.core.map(sanitizePersonForMaster).filter((p) => Boolean(p.name))
-          : [],
-        nonCore: Array.isArray(data.nonCore)
-          ? data.nonCore.map(sanitizePersonForMaster).filter((p) => Boolean(p.name))
-          : [],
-      };
-    }
-
-    await setDoc(ref, {
-      userId: uid,
-      category: 'roster' as const,
-      core: [],
-      nonCore: [],
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    return { core: [], nonCore: [] };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
-}
-
 export async function saveUserCustomManpowerRoster(
   uid: string,
   data: { core: ManpowerPerson[]; nonCore: ManpowerPerson[] }
 ): Promise<void> {
   const path = `users/${uid}/manpower/roster`;
   const ref = doc(db, 'users', uid, 'manpower', 'roster');
+  const cache = getOrCreateSessionCache(uid);
   try {
-    const snap = await getDoc(ref);
+    const cleanedCore = (data.core || [])
+      .map(sanitizePersonForMaster)
+      .filter((p) => Boolean(p.name))
+      .slice(0, 80);
+    const cleanedNonCore = (data.nonCore || [])
+      .map(sanitizePersonForMaster)
+      .filter((p) => Boolean(p.name))
+      .slice(0, 80);
+
+    const rosterSignature = JSON.stringify({ core: cleanedCore, nonCore: cleanedNonCore });
+    if (cache.rosterExists && cache.lastRosterJson === rosterSignature) {
+      return;
+    }
+
     const payload = {
       userId: uid,
       category: 'roster' as const,
-      core: (data.core || [])
-        .map(sanitizePersonForMaster)
-        .filter((p) => Boolean(p.name))
-        .slice(0, 80),
-      nonCore: (data.nonCore || [])
-        .map(sanitizePersonForMaster)
-        .filter((p) => Boolean(p.name))
-        .slice(0, 80),
+      core: cleanedCore,
+      nonCore: cleanedNonCore,
       updatedAt: serverTimestamp(),
     };
 
-    if (!snap.exists()) {
-      await setDoc(ref, { ...payload, createdAt: serverTimestamp() });
+    if (!cache.rosterExists) {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        await setDoc(ref, { ...payload, createdAt: serverTimestamp() });
+      } else {
+        await updateDoc(ref, {
+          core: cleanedCore,
+          nonCore: cleanedNonCore,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      cache.rosterExists = true;
     } else {
-      await updateDoc(ref, payload);
+      await updateDoc(ref, {
+        core: cleanedCore,
+        nonCore: cleanedNonCore,
+        updatedAt: serverTimestamp(),
+      });
     }
+    cache.lastRosterJson = rosterSignature;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
-export async function loadUserWorkspace(
+// ============================================================================
+// Batched Workspace + Manpower Bootstrap & Dirty-Diff Batched Save
+// ============================================================================
+export async function loadUserWorkspaceBundle(
   uid: string,
   defaultManpower: ManpowerRosterStrings,
   defaultMilStd = '',
   defaultSupportFg = '',
   defaultNclsCount = 0
-): Promise<WorkspaceState> {
+): Promise<{
+  workspace: WorkspaceState;
+  customRoster: { core: ManpowerPerson[]; nonCore: ManpowerPerson[] };
+}> {
   const path = `users/${uid}/workspace/main`;
+  const cache = getOrCreateSessionCache(uid);
   try {
-    const [wsSnap, coreSnap, nonCoreSnap] = await Promise.all([
-      getDoc(doc(db, 'users', uid, 'workspace', 'main')),
-      getDoc(doc(db, 'users', uid, 'manpower', 'core')),
-      getDoc(doc(db, 'users', uid, 'manpower', 'non_core')),
+    const wsRef = doc(db, 'users', uid, 'workspace', 'main');
+    const coreRef = doc(db, 'users', uid, 'manpower', 'core');
+    const nonCoreRef = doc(db, 'users', uid, 'manpower', 'non_core');
+    const rosterRef = doc(db, 'users', uid, 'manpower', 'roster');
+
+    const [wsSnap, coreSnap, nonCoreSnap, rosterSnap] = await Promise.all([
+      getDoc(wsRef),
+      getDoc(coreRef),
+      getDoc(nonCoreRef),
+      getDoc(rosterRef),
     ]);
+
+    const batch = writeBatch(db);
+    let hasInitialBatchWrites = false;
 
     let wsData: WorkspaceState;
     if (wsSnap.exists()) {
+      cache.workspaceExists = true;
       const data = wsSnap.data() as WorkspaceState;
       wsData = {
         ...buildDefaultWorkspaceState(
@@ -761,68 +794,116 @@ export async function loadUserWorkspace(
         defaultSupportFg,
         defaultNclsCount
       );
-      await setDoc(doc(db, 'users', uid, 'workspace', 'main'), {
+      batch.set(wsRef, {
         ...wsData,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      cache.workspaceExists = true;
+      hasInitialBatchWrites = true;
     }
 
     let coreFields = {
-      core: wsData.manpower?.core || defaultManpower.core,
-      ot: wsData.manpower?.ot || defaultManpower.ot,
-      ww: wsData.manpower?.ww || defaultManpower.ww,
+      core: cleanStringArray(wsData.manpower?.core || defaultManpower.core, 60, 100),
+      ot: cleanStringArray(wsData.manpower?.ot || defaultManpower.ot, 60, 100),
+      ww: cleanStringArray(wsData.manpower?.ww || defaultManpower.ww, 60, 100),
     };
     if (coreSnap.exists()) {
+      cache.coreExists = true;
       const cDoc = coreSnap.data() as UserManpowerCoreDoc;
       coreFields = {
-        core: Array.isArray(cDoc.core) ? cDoc.core : coreFields.core,
-        ot: Array.isArray(cDoc.ot) ? cDoc.ot : coreFields.ot,
-        ww: Array.isArray(cDoc.ww) ? cDoc.ww : coreFields.ww,
+        core: Array.isArray(cDoc.core) ? cleanStringArray(cDoc.core, 60, 100) : coreFields.core,
+        ot: Array.isArray(cDoc.ot) ? cleanStringArray(cDoc.ot, 60, 100) : coreFields.ot,
+        ww: Array.isArray(cDoc.ww) ? cleanStringArray(cDoc.ww, 60, 100) : coreFields.ww,
       };
     } else {
-      await setDoc(doc(db, 'users', uid, 'manpower', 'core'), {
+      batch.set(coreRef, {
         userId: uid,
         category: 'core' as const,
-        core: cleanStringArray(coreFields.core, 60, 100),
-        ot: cleanStringArray(coreFields.ot, 60, 100),
-        ww: cleanStringArray(coreFields.ww, 60, 100),
+        core: coreFields.core,
+        ot: coreFields.ot,
+        ww: coreFields.ww,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      cache.coreExists = true;
+      hasInitialBatchWrites = true;
     }
 
     let nonCoreFields = {
-      nonCore: wsData.manpower?.nonCore || defaultManpower.nonCore,
-      qcPassed: wsData.manpower?.qcPassed || defaultManpower.qcPassed,
-      nclsCount: wsData.nclsCount,
-      milStd: wsData.milStd,
-      supportFg: wsData.supportFg,
+      nonCore: cleanStringArray(wsData.manpower?.nonCore || defaultManpower.nonCore, 60, 100),
+      qcPassed: cleanStringArray(wsData.manpower?.qcPassed || defaultManpower.qcPassed, 60, 100),
+      nclsCount: Math.min(50, Math.max(0, Number(wsData.nclsCount || 0))),
+      milStd: clampStr(wsData.milStd ?? '', 100),
+      supportFg: clampStr(wsData.supportFg ?? '', 100),
     };
     if (nonCoreSnap.exists()) {
+      cache.nonCoreExists = true;
       const ncDoc = nonCoreSnap.data() as UserManpowerNonCoreDoc;
       nonCoreFields = {
-        nonCore: Array.isArray(ncDoc.nonCore) ? ncDoc.nonCore : nonCoreFields.nonCore,
-        qcPassed: Array.isArray(ncDoc.qcPassed) ? ncDoc.qcPassed : nonCoreFields.qcPassed,
-        nclsCount: ncDoc.nclsCount !== undefined ? Number(ncDoc.nclsCount) : nonCoreFields.nclsCount,
-        milStd: ncDoc.milStd !== undefined ? ncDoc.milStd : nonCoreFields.milStd,
-        supportFg: ncDoc.supportFg !== undefined ? ncDoc.supportFg : nonCoreFields.supportFg,
+        nonCore: Array.isArray(ncDoc.nonCore)
+          ? cleanStringArray(ncDoc.nonCore, 60, 100)
+          : nonCoreFields.nonCore,
+        qcPassed: Array.isArray(ncDoc.qcPassed)
+          ? cleanStringArray(ncDoc.qcPassed, 60, 100)
+          : nonCoreFields.qcPassed,
+        nclsCount:
+          ncDoc.nclsCount !== undefined
+            ? Math.min(50, Math.max(0, Number(ncDoc.nclsCount)))
+            : nonCoreFields.nclsCount,
+        milStd: ncDoc.milStd !== undefined ? clampStr(ncDoc.milStd, 100) : nonCoreFields.milStd,
+        supportFg:
+          ncDoc.supportFg !== undefined ? clampStr(ncDoc.supportFg, 100) : nonCoreFields.supportFg,
       };
     } else {
-      await setDoc(doc(db, 'users', uid, 'manpower', 'non_core'), {
+      batch.set(nonCoreRef, {
         userId: uid,
         category: 'non_core' as const,
-        nonCore: cleanStringArray(nonCoreFields.nonCore, 60, 100),
-        qcPassed: cleanStringArray(nonCoreFields.qcPassed, 60, 100),
-        nclsCount: Math.min(50, Math.max(0, Number(nonCoreFields.nclsCount || 0))),
-        milStd: clampStr(nonCoreFields.milStd ?? '', 100),
-        supportFg: clampStr(nonCoreFields.supportFg ?? '', 100),
+        nonCore: nonCoreFields.nonCore,
+        qcPassed: nonCoreFields.qcPassed,
+        nclsCount: nonCoreFields.nclsCount,
+        milStd: nonCoreFields.milStd,
+        supportFg: nonCoreFields.supportFg,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      cache.nonCoreExists = true;
+      hasInitialBatchWrites = true;
     }
 
-    return {
+    let customRoster: { core: ManpowerPerson[]; nonCore: ManpowerPerson[] } = {
+      core: [],
+      nonCore: [],
+    };
+    if (rosterSnap.exists()) {
+      cache.rosterExists = true;
+      const rDoc = rosterSnap.data() as UserManpowerRosterDoc;
+      customRoster = {
+        core: Array.isArray(rDoc.core)
+          ? rDoc.core.map(sanitizePersonForMaster).filter((p) => Boolean(p.name))
+          : [],
+        nonCore: Array.isArray(rDoc.nonCore)
+          ? rDoc.nonCore.map(sanitizePersonForMaster).filter((p) => Boolean(p.name))
+          : [],
+      };
+    } else {
+      batch.set(rosterRef, {
+        userId: uid,
+        category: 'roster' as const,
+        core: [],
+        nonCore: [],
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      cache.rosterExists = true;
+      hasInitialBatchWrites = true;
+    }
+
+    if (hasInitialBatchWrites) {
+      await batch.commit();
+    }
+
+    const hydratedWs: WorkspaceState = {
       ...wsData,
       manpower: {
         core: coreFields.core,
@@ -835,6 +916,29 @@ export async function loadUserWorkspace(
       milStd: nonCoreFields.milStd,
       supportFg: nonCoreFields.supportFg,
     };
+
+    cache.lastMapJson = JSON.stringify({
+      machinesStatus: hydratedWs.machinesStatus || {},
+      cqisStatus: hydratedWs.cqisStatus || {},
+      customMapNodes: hydratedWs.customMapNodes || {},
+    });
+    cache.lastManpowerJson = JSON.stringify({
+      manpower: hydratedWs.manpower,
+      nclsCount: hydratedWs.nclsCount,
+      milStd: hydratedWs.milStd,
+      supportFg: hydratedWs.supportFg,
+      selectedDate: hydratedWs.selectedDate,
+      selectedShift: hydratedWs.selectedShift,
+    });
+    cache.lastPlanningJson = JSON.stringify({
+      hasActivePlanning: Boolean(hydratedWs.hasActivePlanning),
+      activePlanning: hydratedWs.activePlanning || {},
+    });
+    cache.lastCoreJson = JSON.stringify(coreFields);
+    cache.lastNonCoreJson = JSON.stringify(nonCoreFields);
+    cache.lastRosterJson = JSON.stringify(customRoster);
+
+    return { workspace: hydratedWs, customRoster };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
@@ -845,9 +949,12 @@ export async function saveUserWorkspace(
   workspace: WorkspaceState
 ): Promise<void> {
   const path = `users/${uid}/workspace/main`;
-  const ref = doc(db, 'users', uid, 'workspace', 'main');
+  const wsRef = doc(db, 'users', uid, 'workspace', 'main');
+  const coreRef = doc(db, 'users', uid, 'manpower', 'core');
+  const nonCoreRef = doc(db, 'users', uid, 'manpower', 'non_core');
+  const cache = getOrCreateSessionCache(uid);
+
   try {
-    const existingSnap = await getDoc(ref);
     const cleanedCore = cleanStringArray(workspace.manpower?.core, 60, 100);
     const cleanedOt = cleanStringArray(workspace.manpower?.ot, 60, 100);
     const cleanedWw = cleanStringArray(workspace.manpower?.ww, 60, 100);
@@ -856,12 +963,16 @@ export async function saveUserWorkspace(
     const cleanedNcls = Math.min(50, Math.max(0, Number(workspace.nclsCount || 0)));
     const cleanedMilStd = clampStr(workspace.milStd ?? '', 100);
     const cleanedSupportFg = clampStr(workspace.supportFg ?? '', 100);
+    const cleanedDate = clampStr(workspace.selectedDate || new Date().toISOString().slice(0, 10), 20);
+    const cleanedShift = Math.min(3, Math.max(1, Number(workspace.selectedShift || 1)));
+    const cleanedCustomNodes = sanitizeCustomMapNodes(workspace.customMapNodes);
 
-    const payload = {
-      userId: uid,
+    const mapSegment = {
       machinesStatus: workspace.machinesStatus || {},
       cqisStatus: workspace.cqisStatus || {},
-      customMapNodes: workspace.customMapNodes || {},
+      customMapNodes: cleanedCustomNodes,
+    };
+    const manpowerSegment = {
       manpower: {
         core: cleanedCore,
         ot: cleanedOt,
@@ -872,159 +983,376 @@ export async function saveUserWorkspace(
       nclsCount: cleanedNcls,
       milStd: cleanedMilStd,
       supportFg: cleanedSupportFg,
-      selectedDate: clampStr(workspace.selectedDate || new Date().toISOString().slice(0, 10), 20),
-      selectedShift: Math.min(3, Math.max(1, Number(workspace.selectedShift || 1))),
+      selectedDate: cleanedDate,
+      selectedShift: cleanedShift,
+    };
+    const planningSegment = {
       hasActivePlanning: Boolean(workspace.hasActivePlanning),
       activePlanning: workspace.activePlanning || {},
-      masterSpreadsheetId: clampStr(workspace.masterSpreadsheetId || '', 200),
-      masterSpreadsheetUrl: clampStr(workspace.masterSpreadsheetUrl || '', 500),
-      masterSpreadsheetTitle: clampStr(workspace.masterSpreadsheetTitle || '', 200),
-      updatedAt: serverTimestamp(),
+    };
+    const coreSegment = {
+      core: cleanedCore,
+      ot: cleanedOt,
+      ww: cleanedWw,
+    };
+    const nonCoreSegment = {
+      nonCore: cleanedNonCore,
+      qcPassed: cleanedQcPassed,
+      nclsCount: cleanedNcls,
+      milStd: cleanedMilStd,
+      supportFg: cleanedSupportFg,
     };
 
-    await Promise.all([
-      !existingSnap.exists()
-        ? setDoc(ref, { ...payload, createdAt: serverTimestamp() })
-        : updateDoc(ref, payload),
-      saveUserManpowerCore(uid, { core: cleanedCore, ot: cleanedOt, ww: cleanedWw }),
-      saveUserManpowerNonCore(uid, {
-        nonCore: cleanedNonCore,
-        qcPassed: cleanedQcPassed,
-        nclsCount: cleanedNcls,
-        milStd: cleanedMilStd,
-        supportFg: cleanedSupportFg,
-      }),
-    ]);
+    const nextMapJson = JSON.stringify(mapSegment);
+    const nextManpowerJson = JSON.stringify(manpowerSegment);
+    const nextPlanningJson = JSON.stringify(planningSegment);
+    const nextCoreJson = JSON.stringify(coreSegment);
+    const nextNonCoreJson = JSON.stringify(nonCoreSegment);
+
+    const mapChanged = !cache.workspaceExists || cache.lastMapJson !== nextMapJson;
+    const manpowerChanged = !cache.workspaceExists || cache.lastManpowerJson !== nextManpowerJson;
+    const planningChanged = !cache.workspaceExists || cache.lastPlanningJson !== nextPlanningJson;
+    const coreChanged = !cache.coreExists || cache.lastCoreJson !== nextCoreJson;
+    const nonCoreChanged = !cache.nonCoreExists || cache.lastNonCoreJson !== nextNonCoreJson;
+
+    if (!mapChanged && !manpowerChanged && !planningChanged && !coreChanged && !nonCoreChanged) {
+      return;
+    }
+
+    const batch = writeBatch(db);
+    let ops = 0;
+
+    if (!cache.workspaceExists) {
+      batch.set(wsRef, {
+        userId: uid,
+        ...mapSegment,
+        ...manpowerSegment,
+        ...planningSegment,
+        masterSpreadsheetId: clampStr(workspace.masterSpreadsheetId || '', 200),
+        masterSpreadsheetUrl: clampStr(workspace.masterSpreadsheetUrl || '', 500),
+        masterSpreadsheetTitle: clampStr(workspace.masterSpreadsheetTitle || '', 200),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      cache.workspaceExists = true;
+      ops++;
+    } else if (mapChanged || manpowerChanged || planningChanged) {
+      // Action-scoped partial update matching firestore.rules affectedKeys() allowlists
+      const patch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      if (mapChanged && !manpowerChanged && !planningChanged) {
+        Object.assign(patch, mapSegment);
+      } else if (mapChanged && !manpowerChanged && planningChanged) {
+        Object.assign(patch, mapSegment, planningSegment);
+      } else if (manpowerChanged && !mapChanged && !planningChanged) {
+        Object.assign(patch, manpowerSegment);
+      } else if (planningChanged && !mapChanged && !manpowerChanged) {
+        Object.assign(patch, planningSegment, {
+          selectedDate: cleanedDate,
+          selectedShift: cleanedShift,
+        });
+      } else {
+        Object.assign(patch, mapSegment, manpowerSegment, planningSegment);
+      }
+      batch.update(wsRef, patch);
+      ops++;
+    }
+
+    if (coreChanged) {
+      if (!cache.coreExists) {
+        batch.set(coreRef, {
+          userId: uid,
+          category: 'core' as const,
+          ...coreSegment,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        cache.coreExists = true;
+      } else {
+        batch.update(coreRef, {
+          ...coreSegment,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      ops++;
+    }
+
+    if (nonCoreChanged) {
+      if (!cache.nonCoreExists) {
+        batch.set(nonCoreRef, {
+          userId: uid,
+          category: 'non_core' as const,
+          ...nonCoreSegment,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        cache.nonCoreExists = true;
+      } else {
+        batch.update(nonCoreRef, {
+          ...nonCoreSegment,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      ops++;
+    }
+
+    if (ops > 0) {
+      await batch.commit();
+      cache.lastMapJson = nextMapJson;
+      cache.lastManpowerJson = nextManpowerJson;
+      cache.lastPlanningJson = nextPlanningJson;
+      cache.lastCoreJson = nextCoreJson;
+      cache.lastNonCoreJson = nextNonCoreJson;
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
-export async function listUserPlannings(uid: string): Promise<PlanningRecord[]> {
+// ============================================================================
+// Paginated Planning History (Cursor-Based Pagination + Composite Index Support)
+// ============================================================================
+export interface PaginatedResult<T> {
+  items: T[];
+  nextCursor: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+export async function listUserPlanningsPage(
+  uid: string,
+  options: {
+    pageSize?: number;
+    shift?: number;
+    cursor?: QueryDocumentSnapshot<DocumentData> | null;
+  } = {}
+): Promise<PaginatedResult<PlanningRecord>> {
   const path = `users/${uid}/plannings`;
+  const pageSize = Math.min(50, Math.max(1, options.pageSize ?? 15));
   try {
-    const q = query(
-      collection(db, 'users', uid, 'plannings'),
-      where('userId', '==', uid),
-      orderBy('date', 'desc'),
-      limit(60)
-    );
+    const constraints: QueryConstraint[] = [where('userId', '==', uid)];
+    if (options.shift && options.shift >= 1 && options.shift <= 3) {
+      constraints.push(where('shift', '==', options.shift));
+    }
+    constraints.push(orderBy('date', 'desc'));
+    constraints.push(orderBy(documentId(), 'desc'));
+    if (options.cursor) {
+      constraints.push(startAfter(options.cursor));
+    }
+    constraints.push(limit(pageSize + 1));
+
+    const q = query(collection(db, 'users', uid, 'plannings'), ...constraints);
     const snap = await getDocs(q);
-    return snap.docs.map((d) => ({
-      ...(d.data() as Omit<PlanningRecord, 'id'>),
-      id: d.id,
-    }));
+    const hasMore = snap.docs.length > pageSize;
+    const docs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+
+    return {
+      items: docs.map((d) => ({
+        ...(d.data() as Omit<PlanningRecord, 'id'>),
+        id: d.id,
+      })),
+      nextCursor: docs.length > 0 ? docs[docs.length - 1] : null,
+      hasMore,
+    };
   } catch (error) {
+    if (isMissingIndexError(error)) {
+      console.warn('Composite index for plannings not yet deployed; falling back to simple query.', error);
+      const fallbackQ = query(
+        collection(db, 'users', uid, 'plannings'),
+        where('userId', '==', uid),
+        orderBy('date', 'desc'),
+        limit(pageSize)
+      );
+      const snap = await getDocs(fallbackQ);
+      return {
+        items: snap.docs
+          .map((d) => ({ ...(d.data() as Omit<PlanningRecord, 'id'>), id: d.id }))
+          .filter((r) => !options.shift || Number(r.shift) === Number(options.shift)),
+        nextCursor: null,
+        hasMore: false,
+      };
+    }
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
 
-export function filterValidUserPlanningsForAi(plannings: PlanningRecord[]): PlanningRecord[] {
-  return (plannings || []).filter((p) => {
-    const docId = String(p.id || '').replace(/\.json$/i, '');
-    return !LEGACY_SEED_PLAN_IDS.has(docId);
-  });
+async function hasLegacySeedPlanningRecord(uid: string): Promise<boolean> {
+  try {
+    const legacyDates = Array.from(LEGACY_SEED_DATES).slice(0, 10);
+    const q = query(
+      collection(db, 'users', uid, 'plannings'),
+      where('userId', '==', uid),
+      where('date', 'in', legacyDates),
+      limit(1)
+    );
+    const snap = await getDocs(q);
+    return !snap.empty;
+  } catch {
+    return false;
+  }
 }
 
-export function filterValidUserAiEntries(
-  entries: AiLearningEntry[],
-  validUserPlannings: PlanningRecord[]
-): AiLearningEntry[] {
-  const activeDates = new Set(validUserPlannings.map((p) => String(p.date || '').trim()).filter(Boolean));
-  return (entries || []).filter((e) => {
-    const d = String(e.lastDate || '').trim();
-    if (!d) return false;
-    // Ignore stale legacy /history seed learning entries from 2026-09..2026-10-01 unless explicitly saved
-    if (LEGACY_SEED_DATES.has(d) && !activeDates.has(d)) {
-      return false;
+// ============================================================================
+// Paginated AI Learning + Atomic Batched Incremental Update
+// ============================================================================
+export async function loadAiLearningPage(
+  uid: string,
+  options: {
+    pageSize?: number;
+    shift?: number;
+    cursor?: QueryDocumentSnapshot<DocumentData> | null;
+  } = {}
+): Promise<PaginatedResult<AiLearningEntry>> {
+  const path = `users/${uid}/ai_learning`;
+  const pageSize = Math.min(100, Math.max(1, options.pageSize ?? 100));
+  try {
+    const constraints: QueryConstraint[] = [where('userId', '==', uid)];
+    if (options.shift && options.shift >= 1 && options.shift <= 3) {
+      constraints.push(where('shift', '==', options.shift));
     }
-    return true;
-  });
+    constraints.push(orderBy('weight', 'desc'));
+    constraints.push(orderBy(documentId(), 'asc'));
+    if (options.cursor) {
+      constraints.push(startAfter(options.cursor));
+    }
+    constraints.push(limit(pageSize + 1));
+
+    const q = query(collection(db, 'users', uid, 'ai_learning'), ...constraints);
+    const snap = await getDocs(q);
+    const hasMore = snap.docs.length > pageSize;
+    const docs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+
+    return {
+      items: docs.map((d) => {
+        const raw = d.data() as Omit<AiLearningEntry, 'id'>;
+        return {
+          ...raw,
+          shift: raw.shift !== undefined ? Number(raw.shift) : 0,
+          lastDate: raw.lastDate ? String(raw.lastDate) : '',
+          id: d.id,
+        };
+      }),
+      nextCursor: docs.length > 0 ? docs[docs.length - 1] : null,
+      hasMore,
+    };
+  } catch (error) {
+    if (isMissingIndexError(error)) {
+      console.warn('Composite index for ai_learning not yet deployed; falling back to bounded query.', error);
+      const fallbackQ = query(
+        collection(db, 'users', uid, 'ai_learning'),
+        where('userId', '==', uid),
+        limit(pageSize)
+      );
+      const snap = await getDocs(fallbackQ);
+      return {
+        items: snap.docs
+          .map((d) => {
+            const raw = d.data() as Omit<AiLearningEntry, 'id'>;
+            return {
+              ...raw,
+              shift: raw.shift !== undefined ? Number(raw.shift) : 0,
+              lastDate: raw.lastDate ? String(raw.lastDate) : '',
+              id: d.id,
+            };
+          })
+          .sort((a, b) => Number(b.weight || 0) - Number(a.weight || 0)),
+        nextCursor: null,
+        hasMore: false,
+      };
+    }
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
 }
 
-export async function saveUserPlanning(
+export async function loadTopUserAiLearning(
+  uid: string,
+  maxEntries = 200
+): Promise<AiLearningEntry[]> {
+  const collected: AiLearningEntry[] = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+
+  while (collected.length < maxEntries) {
+    const remaining = maxEntries - collected.length;
+    const page = await loadAiLearningPage(uid, {
+      pageSize: Math.min(100, remaining),
+      cursor,
+    });
+    collected.push(...page.items);
+    if (!page.hasMore || !page.nextCursor) {
+      break;
+    }
+    cursor = page.nextCursor;
+  }
+
+  const hasLegacyDatedEntries = collected.some((e) =>
+    LEGACY_SEED_DATES.has(String(e.lastDate || '').trim())
+  );
+  if (!hasLegacyDatedEntries) {
+    return collected;
+  }
+
+  const hasLegacyPlan = await hasLegacySeedPlanningRecord(uid);
+  if (hasLegacyPlan) {
+    return collected;
+  }
+
+  return collected.filter((e) => !LEGACY_SEED_DATES.has(String(e.lastDate || '').trim()));
+}
+
+/**
+ * Atomically saves the validated planning record AND updates only the affected
+ * machine-CQI affinity entries in users/{uid}/ai_learning in one writeBatch,
+ * eliminating full-collection reads of 60 plannings + 300 ai_learning docs.
+ */
+export async function savePlanningAndLearnBatch(
   uid: string,
   plan: ActivePlanning,
   runningMachines: MachineNode[],
   textOutput: string,
-  syncedToSheetAt = ''
-): Promise<PlanningRecord> {
+  currentUserAiEntries: AiLearningEntry[],
+  masterMachines: MachineNode[] = []
+): Promise<{ savedRecord: PlanningRecord; nextUserAiEntries: AiLearningEntry[] }> {
   const docId = buildPlanningDocId(plan.date, plan.shift);
   const path = `users/${uid}/plannings/${docId}`;
-  const ref = doc(db, 'users', uid, 'plannings', docId);
-  const body = serializeActivePlanningToRecord(uid, plan, runningMachines, textOutput, syncedToSheetAt);
+  const planRef = doc(db, 'users', uid, 'plannings', docId);
+  const body = serializeActivePlanningToRecord(uid, plan, runningMachines, textOutput, '');
+  const cache = getOrCreateSessionCache(uid);
 
-  try {
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      await setDoc(ref, {
-        ...body,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(ref, {
-        ...body,
-        updatedAt: serverTimestamp(),
-      });
-    }
-    return { ...body, id: docId };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export async function loadAiLearning(uid: string): Promise<AiLearningEntry[]> {
-  const path = `users/${uid}/ai_learning`;
-  try {
-    const q = query(
-      collection(db, 'users', uid, 'ai_learning'),
-      where('userId', '==', uid),
-      limit(300)
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const raw = d.data() as Omit<AiLearningEntry, 'id'>;
-      return {
-        ...raw,
-        shift: raw.shift !== undefined ? Number(raw.shift) : 0,
-        lastDate: raw.lastDate ? String(raw.lastDate) : '',
-        id: d.id,
-      };
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export function synthesizeAiLearningFromPlannings(
-  uid: string,
-  plannings: PlanningRecord[],
-  masterMachines: MachineNode[] = []
-): AiLearningEntry[] {
   const machineLookup = new Map<string, MachineNode>();
   masterMachines.forEach((m) => {
     if (m.id) machineLookup.set(String(m.id).toUpperCase(), m);
     if (m.name) machineLookup.set(String(m.name).toUpperCase(), m);
   });
 
-  // Sort chronologically ascending so later dates earn higher recency boost
-  const chronological = [...(plannings || [])].sort((a, b) => {
-    const cmp = String(a.date || '').localeCompare(String(b.date || ''));
-    if (cmp !== 0) return cmp;
-    return Number(a.shift || 1) - Number(b.shift || 1);
-  });
+  try {
+    let planExists = cache.savedPlanningIds.has(docId);
+    if (!planExists) {
+      const snap = await getDoc(planRef);
+      planExists = snap.exists();
+      if (planExists) cache.savedPlanningIds.add(docId);
+    }
 
-  const acc = new Map<string, AiLearningEntry>();
-  const totalPlans = Math.max(1, chronological.length);
+    const batch = writeBatch(db);
+    if (!planExists) {
+      batch.set(planRef, {
+        ...body,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      cache.savedPlanningIds.add(docId);
+    } else {
+      batch.update(planRef, {
+        ...body,
+        updatedAt: serverTimestamp(),
+      });
+    }
 
-  chronological.forEach((record, pIdx) => {
-    const shift = Math.min(3, Math.max(1, Number(record.shift || 1)));
-    const date = clampStr(record.date || '', 20);
-    // Recency bonus: latest planning records weigh more than older ones
-    const recencyWeight = 1 + Math.round(((pIdx + 1) / totalPlans) * 3);
+    const existingMap = new Map<string, AiLearningEntry>(
+      (currentUserAiEntries || []).map((e) => [e.id, { ...e }])
+    );
+    const shift = Math.min(3, Math.max(1, Number(plan.shift || 1)));
+    const date = clampStr(plan.date || '', 20);
+    const touchedIds = new Set<string>();
 
-    (record.slots || []).forEach((s) => {
+    (body.slots || []).forEach((s) => {
       const cqiNum = Number(s.cqiNum || rule.getCqiNumber(s.cqi));
       if (!cqiNum || cqiNum <= 0) return;
       const cqiName = clampStr(s.cqi || `CQI ${cqiNum}`, 100);
@@ -1040,16 +1368,36 @@ export function synthesizeAiLearningFromPlannings(
           machineLookup.get(String(macNames[i] || '').toUpperCase());
         const machineId = clampStr(matched?.id || rawKey, 100);
         const machineName = clampStr(matched?.name || macNames[i] || rawKey, 100);
-        const docId = sanitizeId(`s${shift}_${machineId}__cqi${cqiNum}`);
-        const prev = acc.get(docId);
+        const learningId = sanitizeId(`s${shift}_${machineId}__cqi${cqiNum}`);
+        if (touchedIds.has(learningId)) continue;
+        touchedIds.add(learningId);
+
+        const prev = existingMap.get(learningId);
+        const aiRef = doc(db, 'users', uid, 'ai_learning', learningId);
+        const bumpWeight = 4;
+
         if (prev) {
-          prev.weight = Math.min(100000, prev.weight + recencyWeight);
-          if (date > (prev.lastDate || '')) prev.lastDate = date;
-          prev.cqiName = cqiName;
-          prev.machineName = machineName;
+          const nextWeight = Math.min(100000, Number(prev.weight || 0) + bumpWeight);
+          const nextLastDate = date > (prev.lastDate || '') ? date : prev.lastDate || date;
+          existingMap.set(learningId, {
+            ...prev,
+            shift,
+            lastDate: nextLastDate,
+            machineName,
+            cqiName,
+            weight: nextWeight,
+          });
+          batch.update(aiRef, {
+            shift,
+            lastDate: nextLastDate,
+            machineName,
+            cqiName,
+            weight: nextWeight,
+            updatedAt: serverTimestamp(),
+          });
         } else {
-          acc.set(docId, {
-            id: docId,
+          const nextEntry: AiLearningEntry = {
+            id: learningId,
             userId: uid,
             shift,
             lastDate: date,
@@ -1057,108 +1405,49 @@ export function synthesizeAiLearningFromPlannings(
             machineName,
             cqiNum,
             cqiName,
-            weight: recencyWeight,
+            weight: bumpWeight,
+          };
+          existingMap.set(learningId, nextEntry);
+          batch.set(aiRef, {
+            userId: uid,
+            shift,
+            lastDate: date,
+            machineId,
+            machineName,
+            cqiNum,
+            cqiName,
+            weight: bumpWeight,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
           });
         }
       }
     });
-  });
 
-  return Array.from(acc.values())
-    .sort((a, b) => b.weight - a.weight)
-    .slice(0, 220);
-}
-
-export async function rebuildAiLearningFromPlannings(
-  uid: string,
-  plannings: PlanningRecord[],
-  masterMachines: MachineNode[] = []
-): Promise<AiLearningEntry[]> {
-  const path = `users/${uid}/ai_learning`;
-  const validPlannings = filterValidUserPlanningsForAi(plannings);
-  const desired = synthesizeAiLearningFromPlannings(uid, validPlannings, masterMachines);
-  const desiredMap = new Map(desired.map((e) => [e.id, e]));
-
-  try {
-    const existingSnap = await getDocs(
-      query(collection(db, 'users', uid, 'ai_learning'), where('userId', '==', uid), limit(300))
+    // Keep user ai_learning collection bounded at <= 220 entries cleanly inside the same batch
+    const sortedEntries = Array.from(existingMap.values()).sort(
+      (a, b) => Number(b.weight || 0) - Number(a.weight || 0)
     );
-    const existingIds = new Map<string, AiLearningEntry>();
-    existingSnap.docs.forEach((d) => {
-      const data = d.data() as Omit<AiLearningEntry, 'id'>;
-      existingIds.set(d.id, { ...data, id: d.id });
+    const keptEntries = sortedEntries.slice(0, 220);
+    const overflowEntries = sortedEntries.slice(220);
+    overflowEntries.forEach((extra) => {
+      batch.delete(doc(db, 'users', uid, 'ai_learning', extra.id));
     });
 
-    let batch = writeBatch(db);
-    let opCount = 0;
+    await batch.commit();
 
-    const flushIfNeeded = async () => {
-      if (opCount >= 420) {
-        await batch.commit();
-        batch = writeBatch(db);
-        opCount = 0;
-      }
+    return {
+      savedRecord: { ...body, id: docId },
+      nextUserAiEntries: keptEntries,
     };
-
-    for (const oldId of existingIds.keys()) {
-      if (!desiredMap.has(oldId)) {
-        const ref = doc(db, 'users', uid, 'ai_learning', oldId);
-        batch.delete(ref);
-        opCount++;
-        await flushIfNeeded();
-      }
-    }
-
-    for (const entry of desired) {
-      const prev = existingIds.get(entry.id);
-      const ref = doc(db, 'users', uid, 'ai_learning', entry.id);
-      if (prev) {
-        const unchanged =
-          prev.weight === entry.weight &&
-          Number(prev.shift ?? 0) === Number(entry.shift ?? 0) &&
-          (prev.lastDate || '') === (entry.lastDate || '') &&
-          prev.cqiName === entry.cqiName &&
-          prev.machineName === entry.machineName;
-        if (unchanged) continue;
-
-        batch.update(ref, {
-          shift: Number(entry.shift || 0),
-          lastDate: clampStr(entry.lastDate || '', 20),
-          machineName: entry.machineName,
-          cqiName: entry.cqiName,
-          weight: entry.weight,
-          updatedAt: serverTimestamp(),
-        });
-        opCount++;
-        await flushIfNeeded();
-      } else {
-        batch.set(ref, {
-          userId: uid,
-          shift: Number(entry.shift || 0),
-          lastDate: clampStr(entry.lastDate || '', 20),
-          machineId: entry.machineId,
-          machineName: entry.machineName,
-          cqiNum: entry.cqiNum,
-          cqiName: entry.cqiName,
-          weight: entry.weight,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        opCount++;
-        await flushIfNeeded();
-      }
-    }
-
-    if (opCount > 0) {
-      await batch.commit();
-    }
-
-    return desired;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
+// ============================================================================
+// Admin Access Requests (Status-Filtered Paginated Queries + Count Aggregations)
+// ============================================================================
 export async function ensureEmailAccessRequest(
   user: User,
   fallbackDisplayName?: string
@@ -1181,18 +1470,15 @@ export async function ensureEmailAccessRequest(
         existing.status === 'pending' &&
         Boolean(fallbackDisplayName) &&
         cleanName !== existing.displayName;
-      const needsRoleBackfill = existing.status === 'pending' && existing.role !== 'Pengawas';
 
-      if (needsNamePatch || needsRoleBackfill) {
-        const patch: Record<string, unknown> = {
+      if (needsNamePatch) {
+        await updateDoc(ref, {
+          displayName: cleanName,
           updatedAt: serverTimestamp(),
-        };
-        if (needsNamePatch) patch.displayName = cleanName;
-        if (needsRoleBackfill) patch.role = 'Pengawas';
-        await updateDoc(ref, patch);
+        });
         return {
           ...existing,
-          displayName: needsNamePatch ? cleanName : existing.displayName,
+          displayName: cleanName,
           role: 'Pengawas',
         };
       }
@@ -1244,20 +1530,82 @@ export async function getAccessRequestStatus(
   }
 }
 
-export async function listAccessRequestsForAdmin(): Promise<AccessRequestRecord[]> {
+export async function getAccessRequestStatusCounts(): Promise<
+  Record<AccessRequestStatus, number>
+> {
   const path = 'access_requests';
   try {
-    const q = query(
-      collection(db, 'access_requests'),
-      orderBy('updatedAt', 'desc'),
-      limit(100)
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data() as AccessRequestRecord;
-      return { ...data, role: data.role || 'Pengawas' };
-    });
+    const col = collection(db, 'access_requests');
+    const [pendingSnap, approvedSnap, rejectedSnap] = await Promise.all([
+      getCountFromServer(query(col, where('status', '==', 'pending'))),
+      getCountFromServer(query(col, where('status', '==', 'approved'))),
+      getCountFromServer(query(col, where('status', '==', 'rejected'))),
+    ]);
+    return {
+      pending: pendingSnap.data().count,
+      approved: approvedSnap.data().count,
+      rejected: rejectedSnap.data().count,
+    };
   } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function listAccessRequestsPage(
+  status: AccessRequestStatus,
+  options: {
+    pageSize?: number;
+    cursor?: QueryDocumentSnapshot<DocumentData> | null;
+  } = {}
+): Promise<PaginatedResult<AccessRequestRecord>> {
+  const path = 'access_requests';
+  const pageSize = Math.min(50, Math.max(1, options.pageSize ?? 15));
+  try {
+    const constraints: QueryConstraint[] = [
+      where('status', '==', status),
+      orderBy('updatedAt', 'desc'),
+      orderBy(documentId(), 'desc'),
+    ];
+    if (options.cursor) {
+      constraints.push(startAfter(options.cursor));
+    }
+    constraints.push(limit(pageSize + 1));
+
+    const q = query(collection(db, 'access_requests'), ...constraints);
+    const snap = await getDocs(q);
+    const hasMore = snap.docs.length > pageSize;
+    const docs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+
+    return {
+      items: docs.map((d) => {
+        const data = d.data() as AccessRequestRecord;
+        return { ...data, role: data.role || 'Pengawas' };
+      }),
+      nextCursor: docs.length > 0 ? docs[docs.length - 1] : null,
+      hasMore,
+    };
+  } catch (error) {
+    if (isMissingIndexError(error)) {
+      console.warn('Composite index for access_requests not yet deployed; falling back to single-field orderBy.', error);
+      const fallbackQ = query(
+        collection(db, 'access_requests'),
+        orderBy('updatedAt', 'desc'),
+        limit(50)
+      );
+      const snap = await getDocs(fallbackQ);
+      const filtered = snap.docs
+        .map((d) => {
+          const data = d.data() as AccessRequestRecord;
+          return { ...data, role: data.role || 'Pengawas' };
+        })
+        .filter((r) => r.status === status)
+        .slice(0, pageSize);
+      return {
+        items: filtered,
+        nextCursor: null,
+        hasMore: false,
+      };
+    }
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
@@ -1272,7 +1620,6 @@ export async function reviewAccessRequest(
   try {
     await updateDoc(doc(db, 'access_requests', targetUserId), {
       status,
-      role: 'Pengawas',
       reviewedBy: clampStr(reviewerEmail.trim().toLowerCase(), 320),
       note: clampStr(note.trim(), 300),
       updatedAt: serverTimestamp(),
@@ -1281,4 +1628,3 @@ export async function reviewAccessRequest(
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
-

@@ -28,6 +28,7 @@ service cloud.firestore {
     function isAdminApprovedAccount() {
       return isSignedIn() &&
         exists(/databases/$(database)/documents/access_requests/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/access_requests/$(request.auth.uid)).data.userId == request.auth.uid &&
         get(/databases/$(database)/documents/access_requests/$(request.auth.uid)).data.status == 'approved';
     }
 
@@ -51,9 +52,10 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function hasParentUser(userId) {
-      return exists(/databases/$(database)/documents/users/$(userId)) &&
-        get(/databases/$(database)/documents/users/$(userId)).data.userId == request.auth.uid;
+    // Single existence gate that also supports atomic writeBatch user + workspace initialization
+    function hasParentUserOrCreating(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) ||
+        existsAfter(/databases/$(database)/documents/users/$(userId));
     }
 
     // =========================================================================
@@ -281,6 +283,10 @@ service cloud.firestore {
         data.userId == request.auth.uid &&
         data.email is string &&
         data.email.size() <= 320 &&
+        (
+          !(request.auth.token.email is string) ||
+          data.email.lower() == request.auth.token.email.lower()
+        ) &&
         data.displayName is string &&
         data.displayName.size() <= 160 &&
         data.photoURL is string &&
@@ -413,6 +419,27 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidCustomMapNodes(nodes) {
+      return nodes is map &&
+        nodes.keys().hasOnly(['machines', 'cqis', 'labels', 'lines']) &&
+        (
+          !('machines' in nodes) ||
+          (nodes.machines is list && nodes.machines.size() <= 250 && (nodes.machines.size() == 0 || nodes.machines[0] is map))
+        ) &&
+        (
+          !('cqis' in nodes) ||
+          (nodes.cqis is list && nodes.cqis.size() <= 60 && (nodes.cqis.size() == 0 || nodes.cqis[0] is map))
+        ) &&
+        (
+          !('labels' in nodes) ||
+          (nodes.labels is list && nodes.labels.size() <= 100 && (nodes.labels.size() == 0 || nodes.labels[0] is map))
+        ) &&
+        (
+          !('lines' in nodes) ||
+          (nodes.lines is list && nodes.lines.size() <= 40 && (nodes.lines.size() == 0 || nodes.lines[0] is map))
+        );
+    }
+
     function isValidWorkspaceState(data, userId) {
       return data.keys().hasAll([
           'userId',
@@ -460,8 +487,7 @@ service cloud.firestore {
         data.machinesStatus.keys().size() <= 300 &&
         data.cqisStatus is map &&
         data.cqisStatus.keys().size() <= 100 &&
-        data.customMapNodes is map &&
-        data.customMapNodes.keys().size() <= 10 &&
+        isValidCustomMapNodes(data.customMapNodes) &&
         data.manpower is map &&
         data.manpower.keys().hasAll(['core', 'ot', 'ww', 'nonCore', 'qcPassed']) &&
         data.manpower.keys().hasOnly(['core', 'ot', 'ww', 'nonCore', 'qcPassed']) &&
@@ -679,27 +705,17 @@ service cloud.firestore {
         (
           (
             isBootstrapAdmin() &&
-            (
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'status', 'reviewedBy', 'note', 'updatedAt'
-              ]) ||
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'status', 'reviewedBy', 'note', 'role', 'updatedAt'
-              ])
-            )
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewedBy', 'note', 'updatedAt'
+            ])
           ) ||
           (
             isOwner(userId) &&
             existing().status == 'pending' &&
             incoming().status == 'pending' &&
-            (
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'displayName', 'updatedAt'
-              ]) ||
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'displayName', 'role', 'updatedAt'
-              ])
-            )
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'updatedAt'
+            ])
           )
         );
 
@@ -707,15 +723,16 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Match Rules: Shared Canonical Factory Master Data (Non-PII)
+    // Match Rules: Canonical Factory Master Data (Admin-Only Writes, Read-Only Templates)
     // =========================================================================
     match /master_data/{masterId} {
-      allow get: if isAuthorizedAccount() &&
-        isValidId(masterId) &&
-        masterId in ['map', 'manpower', 'manpower_core', 'manpower_non_core', 'ai_learning'];
+      allow get: if isValidId(masterId) && (
+        (isAuthorizedAccount() && masterId in ['map', 'manpower_core', 'manpower_non_core', 'ai_learning']) ||
+        (isBootstrapAdmin() && masterId == 'manpower')
+      );
       allow list: if false;
 
-      allow create: if isAuthorizedAccount() &&
+      allow create: if isBootstrapAdmin() &&
         isValidId(masterId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
@@ -726,7 +743,7 @@ service cloud.firestore {
           (masterId == 'ai_learning' && isValidMasterAiLearning(incoming(), masterId))
         );
 
-      allow update: if isAuthorizedAccount() &&
+      allow update: if isBootstrapAdmin() &&
         isValidId(masterId) &&
         incoming().masterId == existing().masterId &&
         incoming().createdAt == existing().createdAt &&
@@ -766,7 +783,7 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Match Rules: Private Per-User Hierarchy
+    // Match Rules: Strictly Private Per-User Hierarchy (Users Read/Write Own Data Only)
     // =========================================================================
     match /users/{userId} {
       allow get: if isAuthorizedAccount() && isOwner(userId) && isValidId(userId);
@@ -788,7 +805,6 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (
-            'role' in existing() &&
             incoming().role == existing().role &&
             (
               incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'email', 'updatedAt']) ||
@@ -797,7 +813,7 @@ service cloud.firestore {
             )
           ) ||
           (
-            (!('role' in existing()) || isBootstrapAdmin()) &&
+            isBootstrapAdmin() &&
             (
               incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt']) ||
               incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'email', 'migratedLocalHistory', 'role', 'updatedAt'])
@@ -811,8 +827,8 @@ service cloud.firestore {
         allow get: if isAuthorizedAccount() &&
           isOwner(userId) &&
           isValidId(category) &&
-          hasParentUser(userId) &&
-          category in ['core', 'non_core', 'roster'];
+          category in ['core', 'non_core', 'roster'] &&
+          (resource == null || existing().userId == request.auth.uid);
         allow list: if isAuthorizedAccount() && isOwner(userId) && existing().userId == request.auth.uid;
 
         allow create: if isAuthorizedAccount() &&
@@ -820,7 +836,7 @@ service cloud.firestore {
           isValidId(category) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
-          hasParentUser(userId) &&
+          hasParentUserOrCreating(userId) &&
           (
             (category == 'core' && isValidUserManpowerCore(incoming(), userId, category)) ||
             (category == 'non_core' && isValidUserManpowerNonCore(incoming(), userId, category)) ||
@@ -830,7 +846,7 @@ service cloud.firestore {
         allow update: if isAuthorizedAccount() &&
           isOwner(userId) &&
           isValidId(category) &&
-          hasParentUser(userId) &&
+          existing().userId == request.auth.uid &&
           incoming().userId == existing().userId &&
           incoming().category == existing().category &&
           incoming().createdAt == existing().createdAt &&
@@ -860,12 +876,15 @@ service cloud.firestore {
         allow delete: if isAuthorizedAccount() &&
           isOwner(userId) &&
           isValidId(category) &&
-          hasParentUser(userId) &&
+          existing().userId == request.auth.uid &&
           category in ['core', 'non_core', 'roster'];
       }
 
       match /workspace/{workspaceId} {
-        allow get: if isAuthorizedAccount() && isOwner(userId) && isValidId(workspaceId) && hasParentUser(userId);
+        allow get: if isAuthorizedAccount() &&
+          isOwner(userId) &&
+          isValidId(workspaceId) &&
+          (resource == null || existing().userId == request.auth.uid);
         allow list: if isAuthorizedAccount() && isOwner(userId) && existing().userId == request.auth.uid;
 
         allow create: if isAuthorizedAccount() &&
@@ -874,13 +893,13 @@ service cloud.firestore {
           isValidWorkspaceState(incoming(), userId) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
-          hasParentUser(userId);
+          hasParentUserOrCreating(userId);
 
         allow update: if isAuthorizedAccount() &&
           isOwner(userId) &&
           isValidId(workspaceId) &&
           isValidWorkspaceState(incoming(), userId) &&
-          hasParentUser(userId) &&
+          existing().userId == request.auth.uid &&
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
@@ -889,13 +908,27 @@ service cloud.firestore {
               'machinesStatus', 'cqisStatus', 'customMapNodes', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly([
+              'machinesStatus', 'cqisStatus', 'customMapNodes', 'hasActivePlanning', 'activePlanning', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
               'manpower', 'nclsCount', 'milStd', 'supportFg', 'selectedDate', 'selectedShift', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly([
               'hasActivePlanning', 'activePlanning', 'selectedDate', 'selectedShift', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'masterSpreadsheetId', 'masterSpreadsheetUrl', 'masterSpreadsheetTitle', 'updatedAt'
+              'machinesStatus',
+              'cqisStatus',
+              'customMapNodes',
+              'manpower',
+              'nclsCount',
+              'milStd',
+              'supportFg',
+              'selectedDate',
+              'selectedShift',
+              'hasActivePlanning',
+              'activePlanning',
+              'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly([
               'machinesStatus',
@@ -916,11 +949,17 @@ service cloud.firestore {
             ])
           );
 
-        allow delete: if isAuthorizedAccount() && isOwner(userId) && isValidId(workspaceId) && hasParentUser(userId);
+        allow delete: if isAuthorizedAccount() &&
+          isOwner(userId) &&
+          isValidId(workspaceId) &&
+          existing().userId == request.auth.uid;
       }
 
       match /plannings/{planningId} {
-        allow get: if isAuthorizedAccount() && isOwner(userId) && isValidId(planningId) && hasParentUser(userId);
+        allow get: if isAuthorizedAccount() &&
+          isOwner(userId) &&
+          isValidId(planningId) &&
+          (resource == null || existing().userId == request.auth.uid);
         allow list: if isAuthorizedAccount() && isOwner(userId) && existing().userId == request.auth.uid;
 
         allow create: if isAuthorizedAccount() &&
@@ -929,42 +968,45 @@ service cloud.firestore {
           isValidPlanningRecord(incoming(), userId) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
-          hasParentUser(userId);
+          hasParentUserOrCreating(userId);
 
         allow update: if isAuthorizedAccount() &&
           isOwner(userId) &&
           isValidId(planningId) &&
           isValidPlanningRecord(incoming(), userId) &&
-          hasParentUser(userId) &&
+          existing().userId == request.auth.uid &&
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          (
-            incoming().diff(existing()).affectedKeys().hasOnly(['syncedToSheetAt', 'updatedAt']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'fileName',
-              'date',
-              'shift',
-              'mode',
-              'totalCqi',
-              'totalMachinesRunning',
-              'totalCore',
-              'totalNonCore',
-              'totalLongshift',
-              'specialAssignments',
-              'slots',
-              'unassignedMachines',
-              'textOutput',
-              'syncedToSheetAt',
-              'updatedAt'
-            ])
-          );
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fileName',
+            'date',
+            'shift',
+            'mode',
+            'totalCqi',
+            'totalMachinesRunning',
+            'totalCore',
+            'totalNonCore',
+            'totalLongshift',
+            'specialAssignments',
+            'slots',
+            'unassignedMachines',
+            'textOutput',
+            'syncedToSheetAt',
+            'updatedAt'
+          ]);
 
-        allow delete: if isAuthorizedAccount() && isOwner(userId) && isValidId(planningId) && hasParentUser(userId);
+        allow delete: if isAuthorizedAccount() &&
+          isOwner(userId) &&
+          isValidId(planningId) &&
+          existing().userId == request.auth.uid;
       }
 
       match /ai_learning/{learningId} {
-        allow get: if isAuthorizedAccount() && isOwner(userId) && isValidId(learningId) && hasParentUser(userId);
+        allow get: if isAuthorizedAccount() &&
+          isOwner(userId) &&
+          isValidId(learningId) &&
+          (resource == null || existing().userId == request.auth.uid);
         allow list: if isAuthorizedAccount() && isOwner(userId) && existing().userId == request.auth.uid;
 
         allow create: if isAuthorizedAccount() &&
@@ -973,23 +1015,24 @@ service cloud.firestore {
           isValidAiLearningEntry(incoming(), userId) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
-          hasParentUser(userId);
+          hasParentUserOrCreating(userId);
 
         allow update: if isAuthorizedAccount() &&
           isOwner(userId) &&
           isValidId(learningId) &&
           isValidAiLearningEntry(incoming(), userId) &&
-          hasParentUser(userId) &&
+          existing().userId == request.auth.uid &&
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          (
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'weight', 'shift', 'lastDate', 'cqiName', 'machineName', 'updatedAt'
-            ])
-          );
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'weight', 'shift', 'lastDate', 'cqiName', 'machineName', 'updatedAt'
+          ]);
 
-        allow delete: if isAuthorizedAccount() && isOwner(userId) && isValidId(learningId) && hasParentUser(userId);
+        allow delete: if isAuthorizedAccount() &&
+          isOwner(userId) &&
+          isValidId(learningId) &&
+          existing().userId == request.auth.uid;
       }
     }
   }

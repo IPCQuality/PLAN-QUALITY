@@ -4,6 +4,7 @@ import { rule } from '../engine/brain';
 import { ADMIN_EMAIL } from '../lib/firebase';
 import {
   AccessRequestRecord,
+  AccessRequestStatus,
   ActivePlanning,
   CqiNode,
   LabelNode,
@@ -39,9 +40,13 @@ interface LiveMapViewProps {
   activePlanning: ActivePlanning | null;
   isAdmin?: boolean;
   accessRequests?: AccessRequestRecord[];
+  accessRequestsCounts?: Record<AccessRequestStatus, number>;
+  accessRequestsHasMore?: boolean;
   accessRequestsLoading?: boolean;
+  accessRequestsLoadingMore?: boolean;
   accessReviewBusyId?: string | null;
-  onRefreshAccessRequests?: () => void;
+  onLoadAccessRequests?: (tab: AccessRequestStatus) => void;
+  onLoadMoreAccessRequests?: () => void;
   onReviewAccessRequest?: (userId: string, status: 'approved' | 'rejected') => void;
   onUpdateMapData: (next: FullMapData, clearedPlan: boolean) => void;
   onGoToConfig: () => void;
@@ -125,9 +130,13 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
   activePlanning,
   isAdmin = false,
   accessRequests = [],
+  accessRequestsCounts = { pending: 0, approved: 0, rejected: 0 },
+  accessRequestsHasMore = false,
   accessRequestsLoading = false,
+  accessRequestsLoadingMore = false,
   accessReviewBusyId = null,
-  onRefreshAccessRequests,
+  onLoadAccessRequests,
+  onLoadMoreAccessRequests,
   onReviewAccessRequest,
   onUpdateMapData,
   onGoToConfig,
@@ -142,7 +151,7 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
   );
   const [zoom, setZoom] = useState<number>(0.75);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [adminQueueTab, setAdminQueueTab] = useState<'pending' | 'approved' | 'rejected'>('pending');
+  const [adminQueueTab, setAdminQueueTab] = useState<AccessRequestStatus>('pending');
   const [avatarLoadError, setAvatarLoadError] = useState(false);
   const [activeLineTab, setActiveLineTab] = useState<string>('LINE A');
 
@@ -155,6 +164,13 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
       ),
     [isAdmin, user]
   );
+
+  // Lazy-load admin verification queue only when Settings modal opens
+  useEffect(() => {
+    if (settingsOpen && isVerifiedAdmin) {
+      onLoadAccessRequests?.(adminQueueTab);
+    }
+  }, [settingsOpen, isVerifiedAdmin, adminQueueTab, onLoadAccessRequests]);
 
   const userPhotoUrl = useMemo(
     () =>
@@ -173,18 +189,9 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
     setAvatarLoadError(false);
   }, [userPhotoUrl]);
 
-  const pendingAccessCount = useMemo(
-    () => accessRequests.filter((r) => r.status === 'pending').length,
-    [accessRequests]
-  );
-  const approvedAccessCount = useMemo(
-    () => accessRequests.filter((r) => r.status === 'approved').length,
-    [accessRequests]
-  );
-  const rejectedAccessCount = useMemo(
-    () => accessRequests.filter((r) => r.status === 'rejected').length,
-    [accessRequests]
-  );
+  const pendingAccessCount = accessRequestsCounts.pending;
+  const approvedAccessCount = accessRequestsCounts.approved;
+  const rejectedAccessCount = accessRequestsCounts.rejected;
   const filteredAccessRequests = useMemo(
     () => accessRequests.filter((r) => r.status === adminQueueTab),
     [accessRequests, adminQueueTab]
@@ -1996,7 +2003,7 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
                     <button
                       type="button"
                       className="settings-admin-refresh-btn"
-                      onClick={onRefreshAccessRequests}
+                      onClick={() => onLoadAccessRequests?.(adminQueueTab)}
                       disabled={accessRequestsLoading}
                     >
                       {accessRequestsLoading ? 'Memuat...' : 'Muat Ulang'}
@@ -2045,43 +2052,56 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
                           : 'Belum ada akun Email yang ditolak.'}
                       </div>
                     ) : (
-                      filteredAccessRequests.map((req) => {
-                        const busy = accessReviewBusyId === req.userId;
-                        return (
-                          <div key={req.userId} className="settings-admin-row">
-                            <div className="settings-admin-user">
-                              <div className="settings-admin-user-name">
-                                {req.displayName || 'Operator'}
+                      <>
+                        {filteredAccessRequests.map((req) => {
+                          const busy = accessReviewBusyId === req.userId;
+                          return (
+                            <div key={req.userId} className="settings-admin-row">
+                              <div className="settings-admin-user">
+                                <div className="settings-admin-user-name">
+                                  {req.displayName || 'Operator'}
+                                </div>
+                                <div className="settings-admin-user-email">
+                                  {req.email} · {req.role || 'Pengawas'}
+                                </div>
                               </div>
-                              <div className="settings-admin-user-email">
-                                {req.email} · {req.role || 'Pengawas'}
+                              <div className="settings-admin-actions">
+                                {req.status !== 'approved' && (
+                                  <button
+                                    type="button"
+                                    className="settings-admin-btn approve"
+                                    disabled={busy}
+                                    onClick={() => onReviewAccessRequest?.(req.userId, 'approved')}
+                                  >
+                                    {busy ? '...' : 'Setujui'}
+                                  </button>
+                                )}
+                                {req.status !== 'rejected' && (
+                                  <button
+                                    type="button"
+                                    className="settings-admin-btn reject"
+                                    disabled={busy}
+                                    onClick={() => onReviewAccessRequest?.(req.userId, 'rejected')}
+                                  >
+                                    {busy ? '...' : req.status === 'approved' ? 'Cabut' : 'Tolak'}
+                                  </button>
+                                )}
                               </div>
                             </div>
-                            <div className="settings-admin-actions">
-                              {req.status !== 'approved' && (
-                                <button
-                                  type="button"
-                                  className="settings-admin-btn approve"
-                                  disabled={busy}
-                                  onClick={() => onReviewAccessRequest?.(req.userId, 'approved')}
-                                >
-                                  {busy ? '...' : 'Setujui'}
-                                </button>
-                              )}
-                              {req.status !== 'rejected' && (
-                                <button
-                                  type="button"
-                                  className="settings-admin-btn reject"
-                                  disabled={busy}
-                                  onClick={() => onReviewAccessRequest?.(req.userId, 'rejected')}
-                                >
-                                  {busy ? '...' : req.status === 'approved' ? 'Cabut' : 'Tolak'}
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })
+                          );
+                        })}
+                        {accessRequestsHasMore && (
+                          <button
+                            type="button"
+                            className="settings-admin-refresh-btn"
+                            style={{ width: '100%', marginTop: '6px' }}
+                            onClick={onLoadMoreAccessRequests}
+                            disabled={accessRequestsLoadingMore}
+                          >
+                            {accessRequestsLoadingMore ? 'Memuat...' : 'Muat Lebih Banyak'}
+                          </button>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>

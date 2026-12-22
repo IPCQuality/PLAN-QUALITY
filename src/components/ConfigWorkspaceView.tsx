@@ -34,9 +34,6 @@ interface ConfigWorkspaceViewProps {
   selectedDate: string;
   selectedShift: number;
   activePlanning: ActivePlanning | null;
-  masterSpreadsheetId: string;
-  masterSpreadsheetUrl: string;
-  masterSpreadsheetTitle: string;
   aiLearningEntries?: AiLearningEntry[];
   onUpdateManpowerState: (patch: {
     manpower?: ManpowerRosterStrings;
@@ -54,7 +51,6 @@ interface ConfigWorkspaceViewProps {
     plan: ActivePlanning,
     textOutput: string
   ) => Promise<void>;
-  onOpenSheetsConfirm: (plan: ActivePlanning) => void;
   onGoToMap: () => void;
 }
 
@@ -194,20 +190,15 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
   selectedDate,
   selectedShift,
   activePlanning,
-  masterSpreadsheetId,
-  masterSpreadsheetUrl,
   onUpdateManpowerState,
   onAddMasterManpower,
   onRemovePersonalManpower,
   onUpdateActivePlanning,
   onEnableCqiOnMap,
   onValidateAndSavePlan,
-  onOpenSheetsConfirm,
   onGoToMap,
 }) => {
-  const [step, setStep] = useState<1 | 2 | 3>(
-    activePlanning?.slots && activePlanning.slots.length > 0 ? 2 : 1
-  );
+  const [step, setStep] = useState<1 | 2 | 3>(1);
   const [customMetaMap, setCustomMetaMap] = useState<Record<string, RichPersonItem>>({});
 
   // Board / Drag / Undo-Redo states
@@ -234,6 +225,7 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
   const [masterSearch, setMasterSearch] = useState('');
 
   const [overflowModalOpen, setOverflowModalOpen] = useState(false);
+  const [emptyCoreWarningOpen, setEmptyCoreWarningOpen] = useState(false);
   const [unassignedWarningOpen, setUnassignedWarningOpen] = useState(false);
   const [planResetModalOpen, setPlanResetModalOpen] = useState(false);
   const [pendingResetAction, setPendingResetAction] = useState<(() => void) | null>(null);
@@ -245,6 +237,8 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
   const [textOutput, setTextOutput] = useState('');
   const [textDirty, setTextDirty] = useState(false);
   const [savingValidation, setSavingValidation] = useState(false);
+  const [validationSaved, setValidationSaved] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
 
   const runningMachines = useMemo(
     () => mapData.machines.filter(isRunningMachine),
@@ -284,6 +278,24 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
       ),
     [manpower.nonCore, masterManpower, customMetaMap]
   );
+
+  const manpowerCapacityReport = useMemo(() => {
+    return BrainAI.calculateManpowerCapacity(runningMachines, readyCqis, {
+      coreNames: manpower.core,
+      otNames: manpower.ot,
+      wwNames: manpower.ww,
+      nonCoreNames: manpower.nonCore,
+      longshift: nclsCount,
+    });
+  }, [
+    runningMachines,
+    readyCqis,
+    manpower.core,
+    manpower.ot,
+    manpower.ww,
+    manpower.nonCore,
+    nclsCount,
+  ]);
 
   // Assigned names helper (include Core, OT, WW, Non-Core, QC, Mil-Std, Support FG)
   const getAssignedNamesSet = useCallback(
@@ -949,6 +961,11 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
       return false;
     }
 
+    if (manpowerCapacityReport.totalCore === 0) {
+      setEmptyCoreWarningOpen(true);
+      return false;
+    }
+
     const generated = BrainAI.generatePlan(runningMachines, readyCqis, {
       coreNames: manpower.core,
       otNames: manpower.ot,
@@ -990,10 +1007,15 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
     selectedShift,
     milStd,
     supportFg,
+    manpowerCapacityReport.totalCore,
     onUpdateActivePlanning,
   ]);
 
   const handleStep1Next = () => {
+    if (manpowerCapacityReport.totalCore === 0) {
+      setEmptyCoreWarningOpen(true);
+      return;
+    }
     if (activePlanning?.slots && activePlanning.slots.length > 0) {
       syncManpowerWithPlan(manpower, nclsCount, milStd, supportFg, selectedDate, selectedShift, true);
       setStep(2);
@@ -1642,7 +1664,7 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
   };
 
   // =============================================
-  // Step 3 Output Actions (Validate & Save, WA, Excel, JSON, Google Sheets)
+  // Step 3 Output Actions (Validate & Save, WA, Excel .xlsx)
   // =============================================
   const handleValidateAndCopy = async () => {
     if (!activePlanning || activePlanning.slots.length === 0) {
@@ -1668,9 +1690,31 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
     setSavingValidation(true);
     try {
       await onValidateAndSavePlan(currentPlanWithDate, textOutput);
-      onOpenSheetsConfirm(currentPlanWithDate);
+      setValidationSaved(true);
+      window.setTimeout(() => setValidationSaved(false), 2600);
     } finally {
       setSavingValidation(false);
+    }
+  };
+
+  const handleExportExcel = async () => {
+    if (!activePlanning || exportingExcel) return;
+    setExportingExcel(true);
+    try {
+      const { exportPlanningExcel } = await import('../utils/excelExport');
+      await exportPlanningExcel(
+        {
+          ...activePlanning,
+          date: selectedDate,
+          shift: selectedShift,
+          qcPassed: manpower.qcPassed.filter(Boolean),
+          milStd,
+          supportFg,
+        },
+        runningMachines
+      );
+    } finally {
+      setExportingExcel(false);
     }
   };
 
@@ -1698,6 +1742,7 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
 
   const isAnyModalOpen =
     overflowModalOpen ||
+    emptyCoreWarningOpen ||
     addMpModalOpen ||
     planResetModalOpen ||
     unassignedWarningOpen ||
@@ -1795,8 +1840,14 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
                 <polyline points="20 6 9 17 4 12" />
               </svg>
               <span>
-                {savingValidation ? 'Menyimpan...' : 'Validasi '}
-                {!savingValidation && <span className="btn-text-full">&amp; Salin</span>}
+                {savingValidation
+                  ? 'Menyimpan...'
+                  : validationSaved
+                  ? 'Tersimpan & Tersalin'
+                  : 'Validasi '}
+                {!savingValidation && !validationSaved && (
+                  <span className="btn-text-full">&amp; Salin</span>
+                )}
               </span>
             </button>
           )}
@@ -3374,9 +3425,7 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
 
           {step === 3 && (
             <div
-              className={`bottombar-actions-row ${
-                masterSpreadsheetUrl ? 'bottombar-actions-row--4' : 'bottombar-actions-row--3'
-              }`}
+              className="bottombar-actions-row bottombar-actions-row--2"
               role="toolbar"
               aria-label="Aksi Ekspor Output"
             >
@@ -3395,23 +3444,10 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
 
               <button
                 type="button"
-                className="bottombar-action-btn"
+                className="bottombar-action-btn is-open-sheet"
                 title="Unduh file Excel (.xlsx) modern berwarna"
-                onClick={async () => {
-                  if (!activePlanning) return;
-                  const { exportPlanningExcel } = await import('../utils/excelExport');
-                  await exportPlanningExcel(
-                    {
-                      ...activePlanning,
-                      date: selectedDate,
-                      shift: selectedShift,
-                      qcPassed: manpower.qcPassed.filter(Boolean),
-                      milStd,
-                      supportFg,
-                    },
-                    runningMachines
-                  );
-                }}
+                disabled={exportingExcel}
+                onClick={() => void handleExportExcel()}
               >
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -3419,58 +3455,13 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
                   <line x1="8" y1="13" x2="16" y2="13" />
                   <line x1="8" y1="17" x2="16" y2="17" />
                 </svg>
-                <span className="action-label-full">Ekspor Excel</span>
-                <span className="action-label-short">Excel</span>
-              </button>
-
-              <button
-                type="button"
-                className="bottombar-action-btn is-sheets"
-                title="Sinkronkan ke Google Sheets modern berwarna"
-                onClick={() => {
-                  if (activePlanning) {
-                    onOpenSheetsConfirm({
-                      ...activePlanning,
-                      date: selectedDate,
-                      shift: selectedShift,
-                      qcPassed: manpower.qcPassed.filter(Boolean),
-                      milStd,
-                      supportFg,
-                    });
-                  }
-                }}
-              >
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-                  <path d="M3 3v5h5" />
-                  <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
-                  <path d="M16 16h5v5" />
-                </svg>
                 <span className="action-label-full">
-                  {masterSpreadsheetId ? 'Sync Google Sheets' : 'Buat & Sync Sheets'}
+                  {exportingExcel ? 'Membuat Excel (.xlsx)...' : 'Ekspor Excel (.xlsx)'}
                 </span>
                 <span className="action-label-short">
-                  {masterSpreadsheetId ? 'Sync Sheets' : 'Buat Sheets'}
+                  {exportingExcel ? 'Membuat...' : 'Excel (.xlsx)'}
                 </span>
               </button>
-
-              {masterSpreadsheetUrl && (
-                <a
-                  href={masterSpreadsheetUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="bottombar-action-btn is-open-sheet"
-                  title="Buka File Google Sheets"
-                >
-                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-                    <polyline points="15 3 21 3 21 9" />
-                    <line x1="10" y1="14" x2="21" y2="3" />
-                  </svg>
-                  <span className="action-label-full">Buka File Sheets</span>
-                  <span className="action-label-short">Buka Sheets</span>
-                </a>
-              )}
             </div>
           )}
         </footer>
@@ -3508,7 +3499,12 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
               </div>
 
               <div className="sheet-warn-box">
-                Batas kapasitas {runningMachines.length >= 80 ? '8 mesin/CQI (1 Core & 2 Noncore)' : runningMachines.length >= 60 ? '6 mesin/CQI (1 Core & 1 Noncore)' : '4–6 mesin/CQI'} tercapai. Mesin berikut disimpan di Penyimpanan Sementara untuk drag &amp; drop manual.
+                Kapasitas riil berdasarkan manpower ({manpowerCapacityReport.totalCore} Core, {manpowerCapacityReport.totalSupport} Support) adalah {manpowerCapacityReport.maxMachineCapacity} mesin. Terdapat {unassignedMachines.length} mesin yang belum teralokasi agar slot tidak kekurangan pendamping (NC/LS). Mesin ini tersimpan di Penyimpanan Sementara.
+                {manpowerCapacityReport.recommendedAdditionalSupport > 0 && (
+                  <div style={{ marginTop: 6, fontWeight: 600 }}>
+                    💡 Rekomendasi: Tambahkan +{manpowerCapacityReport.recommendedAdditionalSupport} Support (Non-Core / Longshift) atau Core Manpower tambahan untuk menampung seluruh mesin.
+                  </div>
+                )}
               </div>
 
               <div className="overflow-machines-grid">
@@ -3534,6 +3530,66 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
                   onClick={handlePaksaMasukCqi}
                 >
                   Paksa Masuk CQI
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ZERO CORE WARNING BOTTOM SHEET */}
+      {emptyCoreWarningOpen && (
+        <div
+          className="app-sheet-overlay"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setEmptyCoreWarningOpen(false)}
+        >
+          <div className="app-bottom-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-drag-handle" />
+            <div className="sheet-inner-container">
+              <div className="sheet-header-row">
+                <div>
+                  <h3 className="sheet-title" style={{ color: '#dc2626' }}>Core Manpower Masih Kosong</h3>
+                  <p className="sheet-subtitle">
+                    Kapasitas riil saat ini 0 mesin (diperlukan minimal 1 Core Manpower)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="sheet-close-btn"
+                  onClick={() => setEmptyCoreWarningOpen(false)}
+                  aria-label="Tutup"
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                </button>
+              </div>
+
+              <div className="sheet-warn-box" style={{ background: '#fef2f2', borderColor: '#fca5a5', color: '#991b1b' }}>
+                BrainAI tidak dapat membagikan {runningMachines.length} mesin running karena setiap slot CQI wajib dipimpin oleh Core Manpower (kapasitas dasar 4 mesin/Core, atau 2 mesin untuk OT CQI 19). Silakan tambahkan Core Manpower terlebih dahulu.
+              </div>
+
+              <div className="sheet-actions-row">
+                <button
+                  type="button"
+                  className="sheet-btn sheet-btn-secondary"
+                  onClick={() => setEmptyCoreWarningOpen(false)}
+                >
+                  Tutup
+                </button>
+                <button
+                  type="button"
+                  className="sheet-btn sheet-btn-primary"
+                  onClick={() => {
+                    setEmptyCoreWarningOpen(false);
+                    setAddMpType('core');
+                    setAddMpModalOpen(true);
+                  }}
+                >
+                  + Tambah Core Manpower
                 </button>
               </div>
             </div>

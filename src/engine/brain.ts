@@ -359,7 +359,160 @@ export const CQI_COLOR_PALETTE: Record<number, string> = {
   25: '#1D4ED8',
 };
 
+export interface ManpowerCapacityReport {
+  totalCore: number;
+  coreCount: number;
+  otCount: number;
+  wwCount: number;
+  nonCoreCount: number;
+  longshiftCount: number;
+  totalSupport: number;
+  openOtSlot: boolean;
+  openWwSlot: boolean;
+  targetCqiCount: number;
+  numRegularSlots: number;
+  slotsWith0Support: number;
+  slotsWith1Support: number;
+  slotsWith2Support: number;
+  maxMachineCapacity: number;
+  runningMachinesCount: number;
+  capacityDeficit: number;
+  recommendedAdditionalSupport: number;
+  summaryText: string;
+}
+
 export const rule = {
+  calculateManpowerCapacity(
+    runningMachines: MachineNode[] = [],
+    readyCqis: CqiNode[] = [],
+    config: {
+      coreNames?: string[];
+      otNames?: string[];
+      wwNames?: string[];
+      nonCoreNames?: string[];
+      longshift?: number;
+    } = {}
+  ): ManpowerCapacityReport {
+    const runningMachinesList = (runningMachines || []).filter((m) => {
+      const st = String(m.status || '').toUpperCase();
+      return st !== 'OFF' && st !== 'INACTIVE' && st !== 'DOWN' && m.running !== false;
+    });
+    const runningMachinesCount = runningMachinesList.length;
+
+    const readyCqisList = (readyCqis || []).filter((c) => {
+      const st = String(c.status || '').toUpperCase();
+      return st !== 'OFF' && st !== 'INACTIVE' && st !== 'DOWN';
+    });
+    const readyCqiNums = new Set(
+      readyCqisList.map((c) => this.getCqiNumber(c)).filter((n) => n > 0)
+    );
+
+    const otNamesList = (config.otNames || []).map((n) => n.trim()).filter(Boolean);
+    const wwNamesList = (config.wwNames || []).map((n) => n.trim()).filter(Boolean);
+    const specialAssignedNames = new Set([
+      ...otNamesList.map((n) => n.toLowerCase()),
+      ...wwNamesList.map((n) => n.toLowerCase()),
+    ]);
+    const pureCoreList = (config.coreNames || [])
+      .map((n) => n.trim())
+      .filter((n) => n && !specialAssignedNames.has(n.toLowerCase()));
+
+    const coreCount = pureCoreList.length;
+    const otCount = otNamesList.length;
+    const wwCount = wwNamesList.length;
+    const totalCore = coreCount + otCount + wwCount;
+    const nonCoreCount = (config.nonCoreNames || []).map((n) => n.trim()).filter(Boolean).length;
+    const longshiftCount = Math.max(0, Number(config.longshift || 0));
+    const totalSupport = nonCoreCount + longshiftCount;
+
+    const hasOtMachine = runningMachinesList.some((m) => this.isOtMachine(m));
+    const hasReadyOtCqi = readyCqiNums.has(19);
+    const openOtSlot = otCount > 0 && hasOtMachine && hasReadyOtCqi;
+
+    const hasWwMachine = runningMachinesList.some((m) => this.isWwMachine(m));
+    const hasReadyWwCqi = readyCqiNums.has(24);
+    const openWwSlot = wwCount > 0 && hasWwMachine && hasReadyWwCqi;
+
+    if (totalCore === 0 || readyCqiNums.size === 0) {
+      return {
+        totalCore: 0,
+        coreCount: 0,
+        otCount,
+        wwCount,
+        nonCoreCount,
+        longshiftCount,
+        totalSupport,
+        openOtSlot: false,
+        openWwSlot: false,
+        targetCqiCount: 0,
+        numRegularSlots: 0,
+        slotsWith0Support: 0,
+        slotsWith1Support: 0,
+        slotsWith2Support: 0,
+        maxMachineCapacity: 0,
+        runningMachinesCount,
+        capacityDeficit: runningMachinesCount,
+        recommendedAdditionalSupport: 0,
+        summaryText: 'Belum ada personil Core yang terdaftar (Kapasitas riil: 0 mesin).',
+      };
+    }
+
+    const targetCqiCount = Math.min(readyCqiNums.size, totalCore);
+    const numRegularSlots = openOtSlot ? Math.max(0, targetCqiCount - 1) : targetCqiCount;
+
+    // CQI 19 is capped at 2 machines and cannot take support
+    const otCapacity = openOtSlot ? 2 : 0;
+
+    // Base regular slot capacity: 4 machines per slot (1 Core only)
+    // 1 support boosts a slot to 6 machines (+2)
+    // 2 support boosts a slot to 8 machines (+4)
+    // Max 2 support per slot (standard 8-machine ceiling)
+    const slotsWith1Support = Math.min(numRegularSlots, totalSupport);
+    const remSupport = Math.max(0, totalSupport - slotsWith1Support);
+    const slotsWith2Support = Math.min(slotsWith1Support, remSupport);
+    const slotsWith1Only = slotsWith1Support - slotsWith2Support;
+    const slotsWith0Support = Math.max(0, numRegularSlots - slotsWith1Support);
+
+    const regularCapacity = slotsWith0Support * 4 + slotsWith1Only * 6 + slotsWith2Support * 8;
+    const maxMachineCapacity = otCapacity + regularCapacity;
+    const capacityDeficit = Math.max(0, runningMachinesCount - maxMachineCapacity);
+
+    // Additional support personnel (NC/LS) needed to cover deficit
+    const absoluteMaxCapacity = otCapacity + numRegularSlots * 8;
+    const recommendedAdditionalSupport =
+      capacityDeficit > 0 && maxMachineCapacity < absoluteMaxCapacity
+        ? Math.ceil(Math.min(capacityDeficit, absoluteMaxCapacity - maxMachineCapacity) / 2)
+        : 0;
+
+    const summaryText = `Kapasitas riil: ${maxMachineCapacity} mesin dari ${totalCore} Core (${
+      openOtSlot ? '1 OT, ' : ''
+    }${numRegularSlots} Reguler) & ${totalSupport} Support (${
+      slotsWith2Support > 0 ? `${slotsWith2Support} slot @8 mac, ` : ''
+    }${slotsWith1Only > 0 ? `${slotsWith1Only} slot @6 mac, ` : ''}${slotsWith0Support} slot @4 mac).`;
+
+    return {
+      totalCore,
+      coreCount,
+      otCount,
+      wwCount,
+      nonCoreCount,
+      longshiftCount,
+      totalSupport,
+      openOtSlot,
+      openWwSlot,
+      targetCqiCount,
+      numRegularSlots,
+      slotsWith0Support,
+      slotsWith1Support,
+      slotsWith2Support,
+      maxMachineCapacity,
+      runningMachinesCount,
+      capacityDeficit,
+      recommendedAdditionalSupport,
+      summaryText,
+    };
+  },
+
   getCqiNumber(node: unknown): number {
     if (!node) return 0;
     if (typeof node === 'number') return node;
@@ -1390,30 +1543,36 @@ export const BrainAI = {
       assignedMachineIds.add(m.id || m.name);
     };
 
-    const specialOtWwNames = new Set<string>();
-    (config.otNames || []).forEach((n) => n.trim() && specialOtWwNames.add(n.trim().toLowerCase()));
-    (config.wwNames || []).forEach((n) => n.trim() && specialOtWwNames.add(n.trim().toLowerCase()));
+    // 0. Pre-computation: Calculate real manpower capacity before distributing machines
+    const capReport = this.calculateManpowerCapacity(runningMachines, readyCqis, config);
+    if (capReport.totalCore === 0) {
+      return { slots: [], unassignedMachines: runningMachines };
+    }
 
-    const coreNum = (config.coreNames || []).filter((n) => n.trim() && !specialOtWwNames.has(n.trim().toLowerCase())).length;
-    const otNum = (config.otNames || []).filter((n) => n.trim()).length;
-    const wwNum = (config.wwNames || []).filter((n) => n.trim()).length;
+    const otNum = capReport.otCount;
+    const wwNum = capReport.wwCount;
+    const targetCqiCount = capReport.targetCqiCount;
 
-    let targetCoreCount = coreNum + otNum + wwNum;
-    if (targetCoreCount === 0) targetCoreCount = readyCqis.length;
-    const maxReadyCqis = readyCqiMap.size;
-    const targetCqiCount = Math.min(maxReadyCqis, targetCoreCount);
+    // Real support allowances:
+    // Exactly how many regular slots can be expanded beyond 4 machines based on real support available:
+    const allowedSlotsAt6 = capReport.slotsWith1Support; // slots permitted to have 5-6 machines
+    const allowedSlotsAt8 = capReport.slotsWith2Support; // slots permitted to have 7-8 machines
 
-    const totalRunning = runningMachines.length;
-    // Priority tiers based on total running machines:
-    // - < 60: 1 Core : 4 nearest machines
-    // - 60..79: 1 Core & 1 Noncore : 6 nearest machines
-    // - 80..max: 1 Core & 2 Noncore : 8 nearest machines
-    const tierMaxCap = totalRunning >= 80 ? 8 : totalRunning >= 60 ? 6 : 4;
-    const emergencyMaxCap = tierMaxCap === 4 ? 6 : tierMaxCap;
+    const canSlotExpandTo6 = (slot: PlanSlot, slotsList: PlanSlot[]): boolean => {
+      if (slot.cqiNum === 19) return false;
+      if (slot.machines.length > 4) return true;
+      const curOver4 = slotsList.filter((s) => s.cqiNum !== 19 && s.machines.length > 4).length;
+      return curOver4 < allowedSlotsAt6;
+    };
+
+    const canSlotExpandTo8 = (slot: PlanSlot, slotsList: PlanSlot[]): boolean => {
+      if (slot.cqiNum === 19) return false;
+      if (slot.machines.length > 6) return true;
+      const curOver6 = slotsList.filter((s) => s.cqiNum !== 19 && s.machines.length > 6).length;
+      return curOver6 < allowedSlotsAt8;
+    };
 
     const getPrimaryCoreCap = (cqiNum: number) => (cqiNum === 19 ? 2 : 4);
-    const getTierCapForCqi = (cqiNum: number) => (cqiNum === 19 ? 2 : tierMaxCap);
-    const getAutoMaxForCqi = (cqiNum: number) => (cqiNum === 19 ? 2 : emergencyMaxCap);
 
     // Line lookup helpers
     const getMachineLineKey = (m: MachineNode): 'LINE A' | 'LINE B' | 'LINE C' | 'LINE OT' | 'LINE WW' => {
@@ -1451,7 +1610,7 @@ export const BrainAI = {
         if (s19.machines.length < 2) assignMachineToSlot(m, s19);
       } else if (rule.isWwMachine(m) && readyCqiMap.has(24)) {
         const s24 = getOrCreateSlot(24);
-        if (s24.machines.length < getTierCapForCqi(24)) assignMachineToSlot(m, s24);
+        if (s24.machines.length < 4) assignMachineToSlot(m, s24);
       }
     });
 
@@ -1516,7 +1675,8 @@ export const BrainAI = {
       }
     });
 
-    // 2b. Distribute remaining quota to lines still needing capacity for tierMaxCap, then ideal 4-per-Core
+    // 2b. Distribute remaining quota to lines still needing capacity based on real capacity allowances, then ideal 4-per-Core
+    const effectiveTierCap = allowedSlotsAt8 > 0 ? 8 : allowedSlotsAt6 > 0 ? 6 : 4;
     while (remainingQuota > 0) {
       let bestLine: RegularLine | null = null;
       let bestUrgency = -Infinity;
@@ -1525,7 +1685,7 @@ export const BrainAI = {
         const d = lineData.get(ln)!;
         if (d.machines.length === 0 || d.quota >= d.readyCqis.length) return;
         const minNeed =
-          Math.ceil(d.g1.length / tierMaxCap) + Math.ceil(d.g2.length / tierMaxCap);
+          Math.ceil(d.g1.length / effectiveTierCap) + Math.ceil(d.g2.length / effectiveTierCap);
         const ideal4Need = Math.ceil(d.g1.length / 4) + Math.ceil(d.g2.length / 4);
         const avgPerSlot = d.machines.length / Math.max(1, d.quota);
         const deficitTier = d.quota < minNeed ? 1000 : 0;
@@ -1884,7 +2044,8 @@ export const BrainAI = {
               return Math.max(0, curBestDists[idx] - newD);
             })
             .sort((a, b) => b - a);
-          const coverCount = Math.min(tierMaxCap, gains.length);
+          const effectiveCap = allowedSlotsAt8 > 0 ? 8 : allowedSlotsAt6 > 0 ? 6 : 4;
+          const coverCount = Math.min(effectiveCap, gains.length);
           let sumGain = 0;
           for (let i = 0; i < coverCount; i++) sumGain += gains[i];
           for (let i = coverCount; i < gains.length; i++) sumGain += gains[i] * 0.15;
@@ -1936,38 +2097,72 @@ export const BrainAI = {
         (sum, s) => sum + Math.max(0, getPrimaryCoreCap(s.cqiNum) - s.machines.length),
         0
       );
-      if (remAfterSeed <= freeUnder4 || tierMaxCap <= 4) {
+      if (remAfterSeed <= freeUnder4 || allowedSlotsAt6 === 0) {
         assignWholeWorkstations(d.machines, lineSlots, (s) => getPrimaryCoreCap(s.cqiNum), true);
       }
 
-      // Priority A2: Expand whole-workstation packing on same-line CQIs up to 6 (or 8 for 80+) BEFORE any cross-line spillover!
-      if ((tierMaxCap >= 6 || d.machines.some((m) => !assignedMachineIds.has(m.id || m.name))) && d.machines.some((m) => !assignedMachineIds.has(m.id || m.name))) {
-        assignWholeWorkstations(d.machines, lineSlots, (s) => (s.cqiNum === 19 ? 2 : 6), true);
+      // Priority A2: Expand whole-workstation packing on same-line CQIs up to 6 (or 8) ONLY if allowed by support capacity!
+      if (allowedSlotsAt6 > 0 && d.machines.some((m) => !assignedMachineIds.has(m.id || m.name))) {
+        assignWholeWorkstations(
+          d.machines,
+          lineSlots,
+          (s) => (s.cqiNum === 19 ? 2 : canSlotExpandTo6(s, Array.from(activeSlotsMap.values())) ? 6 : 4),
+          true
+        );
       }
 
-      if (tierMaxCap >= 8 && d.machines.some((m) => !assignedMachineIds.has(m.id || m.name))) {
-        assignWholeWorkstations(d.machines, lineSlots, (s) => (s.cqiNum === 19 ? 2 : 8), true);
+      if (allowedSlotsAt8 > 0 && d.machines.some((m) => !assignedMachineIds.has(m.id || m.name))) {
+        assignWholeWorkstations(
+          d.machines,
+          lineSlots,
+          (s) =>
+            s.cqiNum === 19
+              ? 2
+              : canSlotExpandTo8(s, Array.from(activeSlotsMap.values()))
+              ? 8
+              : canSlotExpandTo6(s, Array.from(activeSlotsMap.values()))
+              ? 6
+              : 4,
+          true
+        );
       }
 
       // Priority B: Only if a workstation couldn't fit whole in 1 same-line CQI, pack remaining machines nearest-first with same-WS cohesion
       if (d.machines.some((m) => !assignedMachineIds.has(m.id || m.name))) {
         assignNearestPairs(d.machines, lineSlots, (s) => getPrimaryCoreCap(s.cqiNum), true);
 
-        if (tierMaxCap >= 6 || d.machines.some((m) => !assignedMachineIds.has(m.id || m.name))) {
-          assignNearestPairs(d.machines, lineSlots, (s) => (s.cqiNum === 19 ? 2 : 6), true);
+        if (allowedSlotsAt6 > 0 && d.machines.some((m) => !assignedMachineIds.has(m.id || m.name))) {
+          assignNearestPairs(
+            d.machines,
+            lineSlots,
+            (s) => (s.cqiNum === 19 ? 2 : canSlotExpandTo6(s, Array.from(activeSlotsMap.values())) ? 6 : 4),
+            true
+          );
         }
 
-        if (tierMaxCap >= 8) {
-          assignNearestPairs(d.machines, lineSlots, (s) => (s.cqiNum === 19 ? 2 : 8), true);
+        if (allowedSlotsAt8 > 0 && d.machines.some((m) => !assignedMachineIds.has(m.id || m.name))) {
+          assignNearestPairs(
+            d.machines,
+            lineSlots,
+            (s) =>
+              s.cqiNum === 19
+                ? 2
+                : canSlotExpandTo8(s, Array.from(activeSlotsMap.values()))
+                ? 8
+                : canSlotExpandTo6(s, Array.from(activeSlotsMap.values()))
+                ? 6
+                : 4,
+            true
+          );
         }
       }
 
-      const activeLineCap = lineSlots.some((s) => s.machines.length > 6)
-        ? 8
-        : lineSlots.some((s) => s.machines.length > 4)
-        ? 6
-        : 4;
-      refineSameLineSwaps(lineSlots, (s) => (s.cqiNum === 19 ? 2 : Math.max(activeLineCap, tierMaxCap)));
+      refineSameLineSwaps(lineSlots, (s) => {
+        if (s.cqiNum === 19) return 2;
+        if (canSlotExpandTo8(s, Array.from(activeSlotsMap.values()))) return 8;
+        if (canSlotExpandTo6(s, Array.from(activeSlotsMap.values()))) return 6;
+        return 4;
+      });
     });
 
     // 4. Open unused CQIs if machines STILL remain unassigned OR if extra Core MP quota can split multi-WS slots on SAME line
@@ -1996,7 +2191,12 @@ export const BrainAI = {
           if (bestIdx < 0) break;
           const nextNum = unused.splice(bestIdx, 1)[0];
           const slot = getOrCreateSlot(nextNum);
-          const slotMaxCap = getTierCapForCqi(nextNum);
+          const slotMaxCap =
+            nextNum === 19
+              ? 2
+              : canSlotExpandTo6(slot, Array.from(activeSlotsMap.values()))
+              ? 6
+              : 4;
           assignWholeWorkstations(unassignedNow, [slot], () => slotMaxCap, false);
           const stillUnassigned = unassignedNow
             .filter((m) => !assignedMachineIds.has(m.id || m.name) && rule.canAddMachineToSlotCluster(m, slot))
@@ -2104,30 +2304,76 @@ export const BrainAI = {
     const remainingPool = runningMachines.filter((m) => !assignedMachineIds.has(m.id || m.name));
     if (remainingPool.length > 0) {
       assignWholeWorkstations(remainingPool, allActiveSlots, (s) => getPrimaryCoreCap(s.cqiNum), false);
-      if (tierMaxCap >= 6) {
-        assignWholeWorkstations(remainingPool, allActiveSlots, (s) => (s.cqiNum === 19 ? 2 : 6), false);
+      if (allowedSlotsAt6 > 0) {
+        assignWholeWorkstations(
+          remainingPool,
+          allActiveSlots,
+          (s) => (s.cqiNum === 19 ? 2 : canSlotExpandTo6(s, allActiveSlots) ? 6 : 4),
+          false
+        );
       }
-      if (tierMaxCap >= 8) {
-        assignWholeWorkstations(remainingPool, allActiveSlots, (s) => (s.cqiNum === 19 ? 2 : 8), false);
+      if (allowedSlotsAt8 > 0) {
+        assignWholeWorkstations(
+          remainingPool,
+          allActiveSlots,
+          (s) =>
+            s.cqiNum === 19
+              ? 2
+              : canSlotExpandTo8(s, allActiveSlots)
+              ? 8
+              : canSlotExpandTo6(s, allActiveSlots)
+              ? 6
+              : 4,
+          false
+        );
       }
       assignNearestPairs(remainingPool, allActiveSlots, (s) => getPrimaryCoreCap(s.cqiNum), false);
-      if (tierMaxCap >= 6 || runningMachines.some((m) => !assignedMachineIds.has(m.id || m.name))) {
-        assignNearestPairs(remainingPool, allActiveSlots, (s) => (s.cqiNum === 19 ? 2 : 6), false);
+      if (allowedSlotsAt6 > 0 && remainingPool.some((m) => !assignedMachineIds.has(m.id || m.name))) {
+        assignNearestPairs(
+          remainingPool,
+          allActiveSlots,
+          (s) => (s.cqiNum === 19 ? 2 : canSlotExpandTo6(s, allActiveSlots) ? 6 : 4),
+          false
+        );
       }
-      if (tierMaxCap >= 8) {
-        assignNearestPairs(remainingPool, allActiveSlots, (s) => (s.cqiNum === 19 ? 2 : 8), false);
+      if (allowedSlotsAt8 > 0 && remainingPool.some((m) => !assignedMachineIds.has(m.id || m.name))) {
+        assignNearestPairs(
+          remainingPool,
+          allActiveSlots,
+          (s) =>
+            s.cqiNum === 19
+              ? 2
+              : canSlotExpandTo8(s, allActiveSlots)
+              ? 8
+              : canSlotExpandTo6(s, allActiveSlots)
+              ? 6
+              : 4,
+          false
+        );
       }
     }
 
-    // Safety hard-cap according to active tier (6 max below 80, 8 max for 80+, 2 for CQI 19)
-    activeSlotsMap.forEach((s) => {
-      const cap = getAutoMaxForCqi(s.cqiNum);
+    // Safety hard-cap according to real manpower capacity limits:
+    // Sort regular slots descending by machine count to grant the 8-cap and 6-cap allowances to the heaviest slots
+    const regularSlotsSorted = Array.from(activeSlotsMap.values())
+      .filter((s) => s.cqiNum !== 19)
+      .sort((a, b) => b.machines.length - a.machines.length);
+
+    regularSlotsSorted.forEach((s, idx) => {
+      const cap = idx < allowedSlotsAt8 ? 8 : idx < allowedSlotsAt6 ? 6 : 4;
       if (s.machines.length > cap) {
         const overflow = s.machines.splice(cap);
         overflow.forEach((m) => assignedMachineIds.delete(m.id || m.name));
         s.workstations = Array.from(new Set(s.machines.map((m) => rule.getWorkstationKey(m)).filter(Boolean)));
       }
     });
+
+    const s19 = activeSlotsMap.get(19);
+    if (s19 && s19.machines.length > 2) {
+      const overflow = s19.machines.splice(2);
+      overflow.forEach((m) => assignedMachineIds.delete(m.id || m.name));
+      s19.workstations = Array.from(new Set(s19.machines.map((m) => rule.getWorkstationKey(m)).filter(Boolean)));
+    }
 
     const unassignedMachines = runningMachines.filter((m) => !assignedMachineIds.has(m.id || m.name));
     const activePlan = Array.from(activeSlotsMap.values()).filter((s) => {

@@ -83,56 +83,21 @@ export function mapFirebaseAuthError(error: unknown): string {
   }
 }
 
-export const GOOGLE_SHEETS_SCOPES = [
-  'https://www.googleapis.com/auth/spreadsheets',
-  'https://www.googleapis.com/auth/drive.file',
-];
-
-// Strictly in-memory OAuth token cache (never written to localStorage/sessionStorage)
-let cachedGoogleAccessToken: string | null = null;
-let cachedTokenExpiresAt = 0;
-
-export function getCachedGoogleAccessToken(): string | null {
-  if (!cachedGoogleAccessToken) return null;
-  if (Date.now() > cachedTokenExpiresAt - 30_000) {
-    cachedGoogleAccessToken = null;
-    cachedTokenExpiresAt = 0;
-    return null;
-  }
-  return cachedGoogleAccessToken;
-}
-
-export function clearCachedGoogleAccessToken(): void {
-  cachedGoogleAccessToken = null;
-  cachedTokenExpiresAt = 0;
-}
-
-export function buildGoogleProvider(includeSheetsScopes = true): GoogleAuthProvider {
+export function buildGoogleProvider(): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
-  if (includeSheetsScopes) {
-    GOOGLE_SHEETS_SCOPES.forEach((scope) => provider.addScope(scope));
-  }
   provider.setCustomParameters({
     prompt: 'select_account',
   });
   return provider;
 }
 
-export async function signInWithGoogle(requestSheetsScopes = true): Promise<{
+export async function signInWithGoogle(): Promise<{
   user: User;
-  accessToken: string | null;
 }> {
-  const provider = buildGoogleProvider(requestSheetsScopes);
+  const provider = buildGoogleProvider();
   const result = await signInWithPopup(auth, provider);
-  const credential = GoogleAuthProvider.credentialFromResult(result);
-  const token = credential?.accessToken || null;
-  if (token) {
-    cachedGoogleAccessToken = token;
-    cachedTokenExpiresAt = Date.now() + 50 * 60 * 1000;
-  }
   return {
     user: result.user,
-    accessToken: token,
   };
 }
 
@@ -140,7 +105,6 @@ export async function signInWithEmail(
   email: string,
   password: string
 ): Promise<User> {
-  clearCachedGoogleAccessToken();
   const normalizedEmail = email.trim().toLowerCase();
   const result = await signInWithEmailAndPassword(auth, normalizedEmail, password);
   return result.user;
@@ -151,7 +115,6 @@ export async function registerWithEmail(
   password: string,
   displayName: string
 ): Promise<User> {
-  clearCachedGoogleAccessToken();
   const normalizedEmail = email.trim().toLowerCase();
   const cleanName = displayName.trim().slice(0, 160);
   const result = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
@@ -166,28 +129,7 @@ export async function resetPasswordByEmail(email: string): Promise<void> {
   await sendPasswordResetEmail(auth, normalizedEmail);
 }
 
-export async function refreshGoogleSheetsToken(): Promise<string> {
-  const provider = new GoogleAuthProvider();
-  GOOGLE_SHEETS_SCOPES.forEach((scope) => provider.addScope(scope));
-  if (auth.currentUser?.email) {
-    provider.setCustomParameters({
-      login_hint: auth.currentUser.email,
-      prompt: 'consent',
-    });
-  }
-  const result = await signInWithPopup(auth, provider);
-  const credential = GoogleAuthProvider.credentialFromResult(result);
-  const token = credential?.accessToken || null;
-  if (!token) {
-    throw new Error('Token akses Google Sheets tidak diterima. Silakan izinkan akses Drive/Sheets.');
-  }
-  cachedGoogleAccessToken = token;
-  cachedTokenExpiresAt = Date.now() + 50 * 60 * 1000;
-  return token;
-}
-
 export async function signOutGoogle(): Promise<void> {
-  clearCachedGoogleAccessToken();
   await signOut(auth);
 }
 

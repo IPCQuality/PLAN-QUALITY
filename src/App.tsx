@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
+import { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import {
   mergeAiLearningEntries,
   setLearnedPairs,
@@ -18,31 +19,29 @@ import {
   usesDefaultFactoryManpower,
 } from './lib/firebase';
 import {
+  clearUserFirestoreCache,
   ensureEmailAccessRequest,
   ensureUserProfileAndMigrate,
-  filterValidUserAiEntries,
-  filterValidUserPlanningsForAi,
   getAccessRequestStatus,
-  listAccessRequestsForAdmin,
-  listUserPlannings,
-  loadAiLearning,
+  getAccessRequestStatusCounts,
+  listAccessRequestsPage,
   loadOrSeedMasterAiLearning,
   loadOrSeedMasterManpowerCore,
   loadOrSeedMasterManpowerNonCore,
   loadOrSeedMasterMap,
-  loadUserCustomManpowerRoster,
-  loadUserWorkspace,
+  loadTopUserAiLearning,
+  loadUserWorkspaceBundle,
   mergeManpowerRosterLists,
-  rebuildAiLearningFromPlannings,
   reviewAccessRequest,
+  sanitizeCustomMapNodes,
   saveMasterMap,
+  savePlanningAndLearnBatch,
   saveUserCustomManpowerRoster,
-  saveUserPlanning,
   saveUserWorkspace,
 } from './services/firestoreService';
-import { syncPlanningToSingleMasterSheet } from './services/sheetsService';
 import {
   AccessRequestRecord,
+  AccessRequestStatus,
   ActivePlanning,
   AiLearningEntry,
   CqiNode,
@@ -51,7 +50,6 @@ import {
   ManpowerPerson,
   ManpowerRosterStrings,
   MasterAiLearningEntry,
-  PlanningRecord,
   UserRole,
   WorkspaceState,
 } from './types/planning';
@@ -62,7 +60,6 @@ import {
   ConfigWorkspaceView,
   MasterManpowerData,
 } from './components/ConfigWorkspaceView';
-import { SheetsConfirmModal } from './components/SheetsConfirmModal';
 
 function parseRawMapJson(raw: Record<string, unknown>): FullMapData {
   const normalizeNode = <T extends { position?: { row: number; col: number }; row?: number; col?: number }>(
@@ -391,12 +388,8 @@ export const App: React.FC = () => {
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
   const [activePlanning, setActivePlanning] = useState<ActivePlanning | null>(null);
   const [masterAiEntries, setMasterAiEntries] = useState<MasterAiLearningEntry[]>([]);
+  const [userAiEntries, setUserAiEntries] = useState<AiLearningEntry[]>([]);
   const [aiEntries, setAiEntries] = useState<AiLearningEntry[]>([]);
-
-  const [historyItems, setHistoryItems] = useState<PlanningRecord[]>([]);
-
-  const [sheetsModalPlan, setSheetsModalPlan] = useState<ActivePlanning | null>(null);
-  const [sheetsSyncing, setSheetsSyncing] = useState(false);
 
   const saveTimerRef = useRef<number | null>(null);
   const latestWorkspaceRef = useRef<WorkspaceState | null>(null);
@@ -413,8 +406,17 @@ export const App: React.FC = () => {
     useState<AccessRequestRecord | null>(null);
   const [accessCheckLoading, setAccessCheckLoading] = useState(false);
 
+  // Lazy & cursor-paginated Admin Verification Queue state
   const [accessRequests, setAccessRequests] = useState<AccessRequestRecord[]>([]);
+  const [accessRequestsTab, setAccessRequestsTab] = useState<AccessRequestStatus>('pending');
+  const [accessRequestsCounts, setAccessRequestsCounts] = useState<
+    Record<AccessRequestStatus, number>
+  >({ pending: 0, approved: 0, rejected: 0 });
+  const [accessRequestsCursor, setAccessRequestsCursor] =
+    useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [accessRequestsHasMore, setAccessRequestsHasMore] = useState(false);
   const [accessRequestsLoading, setAccessRequestsLoading] = useState(false);
+  const [accessRequestsLoadingMore, setAccessRequestsLoadingMore] = useState(false);
   const [accessReviewBusyId, setAccessReviewBusyId] = useState<string | null>(null);
   const [userRole, setUserRole] = useState<UserRole>('Pengawas');
 
@@ -430,7 +432,7 @@ export const App: React.FC = () => {
     setLoginError(null);
     setLoginNotice(null);
     try {
-      await signInWithGoogle(true);
+      await signInWithGoogle();
     } catch (err) {
       setLoginError(mapFirebaseAuthError(err));
     } finally {
@@ -502,39 +504,77 @@ export const App: React.FC = () => {
     }
   }, [user]);
 
-  const loadAdminAccessQueue = useCallback(async () => {
-    if (!user || !isAdminUser(user)) return;
-    setAccessRequestsLoading(true);
+  const loadAdminAccessQueue = useCallback(
+    async (tab: AccessRequestStatus = 'pending', refreshCounts = true) => {
+      if (!user || !isAdminUser(user)) return;
+      setAccessRequestsTab(tab);
+      setAccessRequestsLoading(true);
+      try {
+        const [page, counts] = await Promise.all([
+          listAccessRequestsPage(tab, { pageSize: 15 }),
+          refreshCounts ? getAccessRequestStatusCounts() : Promise.resolve(null),
+        ]);
+        setAccessRequests(page.items);
+        setAccessRequestsCursor(page.nextCursor);
+        setAccessRequestsHasMore(page.hasMore);
+        if (counts) {
+          setAccessRequestsCounts(counts);
+        }
+      } catch (err) {
+        console.error('Failed loading access verification queue:', err);
+      } finally {
+        setAccessRequestsLoading(false);
+      }
+    },
+    [user]
+  );
+
+  const loadMoreAdminAccessRequests = useCallback(async () => {
+    if (!user || !isAdminUser(user) || !accessRequestsHasMore || !accessRequestsCursor) return;
+    setAccessRequestsLoadingMore(true);
     try {
-      const list = await listAccessRequestsForAdmin();
-      setAccessRequests(list);
+      const page = await listAccessRequestsPage(accessRequestsTab, {
+        pageSize: 15,
+        cursor: accessRequestsCursor,
+      });
+      setAccessRequests((prev) => {
+        const seen = new Set(prev.map((item) => item.userId));
+        const appended = page.items.filter((item) => !seen.has(item.userId));
+        return [...prev, ...appended];
+      });
+      setAccessRequestsCursor(page.nextCursor);
+      setAccessRequestsHasMore(page.hasMore);
     } catch (err) {
-      console.error('Failed loading access verification queue:', err);
+      console.error('Failed loading more access requests:', err);
     } finally {
-      setAccessRequestsLoading(false);
+      setAccessRequestsLoadingMore(false);
     }
-  }, [user]);
+  }, [user, accessRequestsTab, accessRequestsHasMore, accessRequestsCursor]);
 
   const handleReviewAccessRequest = useCallback(
-    async (targetUserId: string, status: 'approved' | 'rejected') => {
+    async (targetUserId: string, nextStatus: 'approved' | 'rejected') => {
       if (!user || !isAdminUser(user)) return;
       setAccessReviewBusyId(targetUserId);
       try {
-        await reviewAccessRequest(targetUserId, status, user.email || ADMIN_EMAIL);
-        setAccessRequests((prev) =>
-          prev.map((item) =>
-            item.userId === targetUserId
-              ? { ...item, status, reviewedBy: user.email || ADMIN_EMAIL }
-              : item
-          )
-        );
+        const prevItem = accessRequests.find((item) => item.userId === targetUserId);
+        const prevStatus = prevItem?.status;
+        await reviewAccessRequest(targetUserId, nextStatus, user.email || ADMIN_EMAIL);
+
+        setAccessRequests((prev) => prev.filter((item) => item.userId !== targetUserId));
+        if (prevStatus && prevStatus !== nextStatus) {
+          setAccessRequestsCounts((prev) => ({
+            ...prev,
+            [prevStatus]: Math.max(0, (prev[prevStatus] || 0) - 1),
+            [nextStatus]: (prev[nextStatus] || 0) + 1,
+          }));
+        }
       } catch (err) {
         console.error('Failed reviewing access request:', err);
       } finally {
         setAccessReviewBusyId(null);
       }
     },
-    [user]
+    [user, accessRequests]
   );
 
   const handleToggleTheme = useCallback(() => {
@@ -581,15 +621,19 @@ export const App: React.FC = () => {
       setUser(firebaseUser);
       setAuthReady(true);
       if (!firebaseUser) {
+        clearUserFirestoreCache();
         setWorkspace(null);
         latestWorkspaceRef.current = null;
         setActivePlanning(null);
-        setHistoryItems([]);
+        setUserAiEntries([]);
         setAiEntries([]);
         setWorkspaceReady(false);
         setAccessStatus('idle');
         setAccessRequestRecord(null);
         setAccessRequests([]);
+        setAccessRequestsCursor(null);
+        setAccessRequestsHasMore(false);
+        setAccessRequestsCounts({ pending: 0, approved: 0, rejected: 0 });
         setUserRole('Pengawas');
         setBaseMasterManpower({ core: [], nonCore: [], longShift: [] });
         setPersonalManpower({ core: [], nonCore: [] });
@@ -641,16 +685,8 @@ export const App: React.FC = () => {
     };
   }, [user]);
 
-  // Load Admin Verification Queue whenever suryadi.k94@gmail.com signs in
-  useEffect(() => {
-    if (!user || !isAdminUser(user) || accessStatus !== 'approved') {
-      setAccessRequests([]);
-      return;
-    }
-    void loadAdminAccessQueue();
-  }, [user, accessStatus, loadAdminAccessQueue]);
-
-  // Initialize user profile, shared master_data (map & manpower), local history migration, workspace & AI learning
+  // Initialize user profile, read-only canonical master_data (admin seeds if needed),
+  // batched workspace + manpower bundle, and paginated top AI learning entries
   useEffect(() => {
     if (!user || accessStatus !== 'approved') return;
     let cancelled = false;
@@ -658,6 +694,7 @@ export const App: React.FC = () => {
     const bootstrapUserData = async () => {
       setWorkspaceReady(false);
       try {
+        const adminAccount = isAdminUser(user);
         const baseUrl = import.meta.env.BASE_URL || './';
         const [mapRes, mpRes] = await Promise.all([
           fetch(`${baseUrl}data/map.json`),
@@ -670,16 +707,17 @@ export const App: React.FC = () => {
         const seedMpDefaults = buildDefaultManpowerFromJson(rawMp);
         const useDefaultManpower = usesDefaultFactoryManpower(user);
 
-        const sharedMap = await loadOrSeedMasterMap(user.uid, seedMap);
+        const sharedMap = await loadOrSeedMasterMap(user.uid, seedMap, adminAccount);
         let mpDefaults = seedMpDefaults;
 
         if (useDefaultManpower) {
           const [sharedCore, sharedNonCore] = await Promise.all([
-            loadOrSeedMasterManpowerCore(user.uid, seedMpDefaults.master.core),
+            loadOrSeedMasterManpowerCore(user.uid, seedMpDefaults.master.core, adminAccount),
             loadOrSeedMasterManpowerNonCore(
               user.uid,
               seedMpDefaults.master.nonCore,
-              seedMpDefaults.master.longShift
+              seedMpDefaults.master.longShift,
+              adminAccount
             ),
           ]);
           const sharedManpower: MasterManpowerData = {
@@ -708,25 +746,23 @@ export const App: React.FC = () => {
         const initialSupportFg = useDefaultManpower ? mpDefaults.supportFg : '';
         const initialNclsCount = useDefaultManpower ? 6 : 0;
 
-        const [sharedAiMaster, loadedWs, loadedPlannings, rawUserAi, customRoster] = await Promise.all([
-          loadOrSeedMasterAiLearning(user.uid, sharedMap.machines, sharedMap.cqis),
-          loadUserWorkspace(
+        // Avoid reading 60 planning history docs on startup; only load workspace bundle & top AI learning pages
+        const [sharedAiMaster, { workspace: loadedWs, customRoster }, validUserAi] = await Promise.all([
+          loadOrSeedMasterAiLearning(user.uid, sharedMap.machines, sharedMap.cqis, adminAccount),
+          loadUserWorkspaceBundle(
             user.uid,
             initialRoster,
             initialMilStd,
             initialSupportFg,
             initialNclsCount
           ),
-          listUserPlannings(user.uid),
-          loadAiLearning(user.uid),
-          loadUserCustomManpowerRoster(user.uid),
+          loadTopUserAiLearning(user.uid, 200),
         ]);
+
         if (!cancelled) {
           setPersonalManpower(customRoster);
         }
 
-        const validUserPlannings = filterValidUserPlanningsForAi(loadedPlannings);
-        const validUserAi = filterValidUserAiEntries(rawUserAi, validUserPlannings);
         const mergedAi = mergeAiLearningEntries(sharedAiMaster, validUserAi);
 
         if (cancelled) return;
@@ -809,9 +845,9 @@ export const App: React.FC = () => {
         }
 
         setMasterAiEntries(sharedAiMaster);
+        setUserAiEntries(validUserAi);
         setAiEntries(mergedAi);
         setLearnedPairs(mergedAi);
-        setHistoryItems(loadedPlannings);
         setWorkspaceReady(true);
       } catch (err) {
         console.error('Bootstrap error:', err);
@@ -827,24 +863,32 @@ export const App: React.FC = () => {
     };
   }, [user, accessStatus]);
 
-  // Update map data & sync shared master map if topology changed + personal live statuses in workspace
+  // Update map data: Admin updates shared canonical master_data/map; Pengawas isolates layout edits in workspace.customMapNodes
   const handleUpdateMapData = useCallback(
     (nextMap: FullMapData, clearedPlan: boolean) => {
       setMapData(nextMap);
       if (!user) return;
 
+      const userIsAdmin = isAdminUser(user);
       const structureChanged = hasMapStructureChanged(nextMap, baseMapData);
+      let nextCustomNodesPatch: Record<string, unknown> | undefined;
+
       if (structureChanged) {
-        const cleanMaster: FullMapData = {
+        const cleanLayout: FullMapData = {
           machines: nextMap.machines.map((m) => ({ ...m, status: 'OFF' })),
           cqis: nextMap.cqis.map((c) => ({ ...c, status: 'OFF' })),
           labels: nextMap.labels,
           lines: nextMap.lines,
         };
-        setBaseMapData(cleanMaster);
-        void saveMasterMap(user.uid, cleanMaster).catch((err) => {
-          console.error('Failed saving shared master map:', err);
-        });
+        if (userIsAdmin) {
+          setBaseMapData(cleanLayout);
+          nextCustomNodesPatch = {};
+          void saveMasterMap(user.uid, cleanLayout).catch((err) => {
+            console.error('Failed saving canonical master map:', err);
+          });
+        } else {
+          nextCustomNodesPatch = sanitizeCustomMapNodes(cleanLayout as unknown as Record<string, unknown>);
+        }
       }
 
       const machinesStatus: Record<string, 'ON' | 'OFF'> = {};
@@ -873,7 +917,8 @@ export const App: React.FC = () => {
           ...baseWs,
           machinesStatus,
           cqisStatus,
-          customMapNodes: {},
+          customMapNodes:
+            nextCustomNodesPatch !== undefined ? nextCustomNodesPatch : baseWs.customMapNodes || {},
           hasActivePlanning: Boolean(nextPlan && nextPlan.slots.length > 0),
           activePlanning: nextPlan ? (nextPlan as unknown as Record<string, unknown>) : {},
         };
@@ -934,7 +979,6 @@ export const App: React.FC = () => {
     [user]
   );
 
-  // Atomic functional update prevents synchronous calls from overwriting each other
   const handleUpdateManpowerState = useCallback(
     (patch: {
       manpower?: ManpowerRosterStrings;
@@ -1000,78 +1044,25 @@ export const App: React.FC = () => {
       if (!user) return;
       const runningMacs = mapData.machines.filter((m) => m.status === 'RUNNING');
       try {
-        const savedRecord = await saveUserPlanning(user.uid, plan, runningMacs, textOutput);
-        const nextHistory = [
-          savedRecord,
-          ...historyItems.filter((p) => p.id !== savedRecord.id),
-        ].sort((a, b) => {
-          const cmp = b.date.localeCompare(a.date);
-          return cmp !== 0 ? cmp : Number(b.shift || 1) - Number(a.shift || 1);
-        });
-
-        setHistoryItems(nextHistory);
-
-        // Rebuild user's shift- & recency-aware AI entries and merge with canonical master baseline
-        const rebuiltUserAi = await rebuildAiLearningFromPlannings(
+        const { nextUserAiEntries } = await savePlanningAndLearnBatch(
           user.uid,
-          nextHistory,
+          plan,
+          runningMacs,
+          textOutput,
+          userAiEntries,
           baseMapData.machines
         );
-        const mergedAi = mergeAiLearningEntries(masterAiEntries, rebuiltUserAi);
+
+        setUserAiEntries(nextUserAiEntries);
+        const mergedAi = mergeAiLearningEntries(masterAiEntries, nextUserAiEntries);
         setAiEntries(mergedAi);
         setLearnedPairs(mergedAi);
       } catch (err) {
         console.error('Failed saving planning:', err);
       }
     },
-    [user, mapData.machines, historyItems, baseMapData.machines, masterAiEntries]
+    [user, mapData.machines, userAiEntries, baseMapData.machines, masterAiEntries]
   );
-
-  const handleConfirmSheetsSync = useCallback(async () => {
-    if (!user || !sheetsModalPlan) return;
-    const baseWs = latestWorkspaceRef.current || workspace;
-    if (!baseWs) return;
-    setSheetsSyncing(true);
-    try {
-      const runningMacs = mapData.machines.filter((m) => m.status === 'RUNNING');
-      const result = await syncPlanningToSingleMasterSheet(
-        sheetsModalPlan,
-        runningMacs,
-        baseWs.masterSpreadsheetId
-      );
-
-      let latestWsSnapshot: WorkspaceState | null = null;
-      setWorkspace((prev) => {
-        const cur = prev || latestWorkspaceRef.current || baseWs;
-        const nextWs: WorkspaceState = {
-          ...cur,
-          masterSpreadsheetId: result.spreadsheetId,
-          masterSpreadsheetUrl: result.spreadsheetUrl,
-          masterSpreadsheetTitle: result.spreadsheetTitle,
-        };
-        latestWsSnapshot = nextWs;
-        latestWorkspaceRef.current = nextWs;
-        return nextWs;
-      });
-      if (latestWsSnapshot) {
-        await saveUserWorkspace(user.uid, latestWsSnapshot);
-      }
-
-      await saveUserPlanning(
-        user.uid,
-        sheetsModalPlan,
-        runningMacs,
-        '',
-        result.syncedAt
-      ).catch(() => {});
-
-      setSheetsModalPlan(null);
-    } catch (err) {
-      console.error('Gagal sinkronisasi Google Sheets:', err);
-    } finally {
-      setSheetsSyncing(false);
-    }
-  }, [user, workspace, sheetsModalPlan, mapData.machines]);
 
   // Loading gate
   if (!authReady) {
@@ -1170,9 +1161,13 @@ export const App: React.FC = () => {
           activePlanning={activePlanning}
           isAdmin={isAdmin}
           accessRequests={accessRequests}
+          accessRequestsCounts={accessRequestsCounts}
+          accessRequestsHasMore={accessRequestsHasMore}
           accessRequestsLoading={accessRequestsLoading}
+          accessRequestsLoadingMore={accessRequestsLoadingMore}
           accessReviewBusyId={accessReviewBusyId}
-          onRefreshAccessRequests={() => void loadAdminAccessQueue()}
+          onLoadAccessRequests={(tab) => void loadAdminAccessQueue(tab, true)}
+          onLoadMoreAccessRequests={() => void loadMoreAdminAccessRequests()}
           onReviewAccessRequest={(targetId, nextStatus) =>
             void handleReviewAccessRequest(targetId, nextStatus)
           }
@@ -1193,9 +1188,6 @@ export const App: React.FC = () => {
           selectedDate={workspace.selectedDate}
           selectedShift={workspace.selectedShift}
           activePlanning={activePlanning}
-          masterSpreadsheetId={workspace.masterSpreadsheetId}
-          masterSpreadsheetUrl={workspace.masterSpreadsheetUrl}
-          masterSpreadsheetTitle={workspace.masterSpreadsheetTitle}
           aiLearningEntries={aiEntries}
           onUpdateManpowerState={handleUpdateManpowerState}
           onAddMasterManpower={handleAddPersonalManpower}
@@ -1203,28 +1195,9 @@ export const App: React.FC = () => {
           onUpdateActivePlanning={handleUpdateActivePlanning}
           onEnableCqiOnMap={handleEnableCqiOnMap}
           onValidateAndSavePlan={handleValidateAndSavePlan}
-          onOpenSheetsConfirm={(plan) => setSheetsModalPlan(plan)}
           onGoToMap={() => setView('map')}
         />
       )}
-
-      <SheetsConfirmModal
-        open={Boolean(sheetsModalPlan)}
-        syncing={sheetsSyncing}
-        date={sheetsModalPlan?.date || workspace.selectedDate}
-        shift={sheetsModalPlan?.shift || workspace.selectedShift}
-        slotCount={sheetsModalPlan?.slots?.length || 0}
-        machineCount={
-          sheetsModalPlan?.slots?.reduce((acc, s) => acc + (s.machines?.length || 0), 0) || 0
-        }
-        masterSpreadsheetId={workspace.masterSpreadsheetId}
-        masterSpreadsheetUrl={workspace.masterSpreadsheetUrl}
-        masterSpreadsheetTitle={workspace.masterSpreadsheetTitle}
-        onCancel={() => {
-          if (!sheetsSyncing) setSheetsModalPlan(null);
-        }}
-        onConfirm={() => void handleConfirmSheetsSync()}
-      />
     </>
   );
 };

@@ -253,7 +253,7 @@ export const GoogleLoginGate: React.FC<GoogleLoginGateProps> = ({
               Kendali layout mesin, CQI, dan alokasi shift dalam satu workspace terpadu.
             </h1>
             <p className="auth-showcase-lead">
-              Kelola status mesin per line, jalankan pembagian BrainAI yang presisi, dan sinkronkan hasil planning langsung ke Google Sheets.
+              Kelola status mesin per line, jalankan pembagian BrainAI yang presisi, dan ekspor hasil planning langsung ke file Excel (.xlsx).
             </p>
 
             <div className="auth-feature-list">

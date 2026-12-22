@@ -364,7 +364,7 @@
     },
     "WorkspaceState": {
       "title": "WorkspaceState",
-      "description": "Per-user live map statuses, active manpower roster, active planning snapshot, and 1-file Google Sheets linkage.",
+      "description": "Per-user live map statuses, personal map layout overrides, active manpower roster, and active planning snapshot.",
       "type": "object",
       "properties": {
         "userId": {
