@@ -61,7 +61,9 @@
         );
         window.addEventListener('unhandledrejection', function (ev) {
           var reason = ev && ev.reason;
-          recordError(reason && reason.message ? reason.message : String(reason || 'Unhandled promise rejection'));
+          var msg = reason && reason.message ? reason.message : String(reason || 'Unhandled promise rejection');
+          if (msg.indexOf('WebSocket closed without opened') !== -1) return;
+          recordError(msg);
         });
         window.setTimeout(function () {
           var root = document.getElementById('root');
