@@ -56,6 +56,7 @@ import {
 } from './types/planning';
 import { AppLogo } from './components/AppLogo';
 import { GoogleLoginGate } from './components/GoogleLoginGate';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { LiveMapView, AppUserSummary, FullMapData, MapLineBox } from './components/LiveMapView';
 import {
   ConfigWorkspaceView,
@@ -1463,6 +1464,7 @@ export const App: React.FC = () => {
           onGoToMap={() => setView('map')}
         />
       )}
+      <OfflineIndicator />
     </>
   );
 };

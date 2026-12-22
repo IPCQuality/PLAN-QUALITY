@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ADMIN_EMAIL } from '../lib/firebase';
 import { AppLogo } from './AppLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export interface VerificationViewState {
   status: 'checking' | 'pending' | 'rejected';
@@ -561,6 +562,8 @@ export const GoogleLoginGate: React.FC<GoogleLoginGateProps> = ({
                   </p>
                 </>
               )}
+
+              <PWAInstallButton variant="button" />
             </>
           )}
         </main>

@@ -6,12 +6,9 @@ import './styles/auth.css';
 import './styles/map.css';
 import './styles/config.css';
 
-// Unregister stale PWA service workers to prevent stale HTML cache
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.getRegistrations().then((regs) => {
-    regs.forEach((r) => r.unregister());
-  });
-}
+import { registerSW } from 'virtual:pwa-register';
+
+registerSW({ immediate: true });
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

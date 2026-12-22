@@ -12,6 +12,7 @@ import {
   UserRole,
 } from '../types/planning';
 import { syncModalScrollLockFromDom } from '../utils/scrollLock';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export interface MapLineBox {
   id: string;
@@ -2145,6 +2146,7 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
                   </span>
                   <span className="sheet-menu-meta">{theme === 'dark' ? 'Gelap' : 'Terang'}</span>
                 </button>
+                <PWAInstallButton variant="menu" />
                 <button
                   type="button"
                   className="sheet-menu-btn"
