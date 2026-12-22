@@ -3,9 +3,13 @@
   "name": "PLAN LIQUID 3",
   "short_name": "PLAN LIQUID",
   "description": "AI Assisted CQI Machine Planning and Shift Allocation System",
+  "lang": "id",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "orientation": "any",
+  "prefer_related_applications": false,
+  "categories": ["productivity", "business"],
   "background_color": "#0f172a",
   "theme_color": "#0f172a",
   "icons": [

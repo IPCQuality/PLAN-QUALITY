@@ -6,20 +6,25 @@ interface PWAInstallButtonProps {
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'button' }) => {
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
-  const [showIOSGuide, setShowIOSGuide] = useState(false);
+  const { isInstallable, isInstalled, isIOS, isAndroid, isWindows, isInIframe, install } =
+    usePWAInstall();
+  const [showGuide, setShowGuide] = useState(false);
 
-  if (isInstalled || (!isInstallable && !isIOS)) {
+  if (isInstalled) {
     return null;
   }
 
   const handleClick = () => {
     if (isInstallable) {
       void install();
-    } else if (isIOS) {
-      setShowIOSGuide(true);
+      return;
     }
+    setShowGuide(true);
   };
+
+  const buttonLabel = isIOS
+    ? 'Instal di iPhone / iPad'
+    : 'Instal Aplikasi';
 
   return (
     <>
@@ -28,9 +33,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'b
           <span className="sheet-menu-left">
             <span className="sheet-menu-title">Instal Aplikasi</span>
             <span className="sheet-menu-desc">
-              {isIOS
+              {isInstallable
+                ? 'Pasang langsung di perangkat ini'
+                : isIOS
                 ? 'Tambahkan ke Layar Utama iPhone / iPad'
-                : 'Pasang PLAN LIQUID 3 di perangkat ini'}
+                : 'Pasang di Windows, Android, atau iOS'}
             </span>
           </span>
           <span className="sheet-menu-meta">Instal</span>
@@ -52,29 +59,64 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'b
             <polyline points="7 10 12 15 17 10" />
             <line x1="12" y1="15" x2="12" y2="3" />
           </svg>
-          <span>{isIOS ? 'Instal di iPhone / iPad' : 'Instal Aplikasi'}</span>
+          <span>{buttonLabel}</span>
         </button>
       )}
 
-      {showIOSGuide && (
+      {showGuide && (
         <div
           className="pwa-ios-overlay"
           role="dialog"
           aria-modal="true"
-          aria-label="Panduan instalasi iOS"
-          onClick={() => setShowIOSGuide(false)}
+          aria-label="Panduan instalasi aplikasi"
+          onClick={() => setShowGuide(false)}
         >
           <div className="pwa-ios-dialog" onClick={(e) => e.stopPropagation()}>
-            <h3 className="pwa-ios-title">Instal di iPhone / iPad</h3>
+            <h3 className="pwa-ios-title">
+              {isIOS
+                ? 'Instal di iPhone / iPad'
+                : isAndroid
+                ? 'Instal di Android (Chrome)'
+                : isWindows
+                ? 'Instal di Windows (Chrome / Edge)'
+                : 'Cara Instal Aplikasi'}
+            </h3>
             <p className="pwa-ios-desc">
-              1. Ketuk tombol <strong>Bagikan (Share)</strong> di toolbar Safari.
-              <br />
-              2. Gulir ke bawah lalu pilih <strong>Tambah ke Layar Utama</strong>.
+              {isIOS ? (
+                <>
+                  1. Ketuk tombol <strong>Bagikan (Share)</strong> di toolbar Safari.
+                  <br />
+                  2. Gulir ke bawah lalu pilih <strong>Tambah ke Layar Utama</strong>.
+                </>
+              ) : isAndroid ? (
+                <>
+                  1. Buka tautan aplikasi langsung di <strong>Google Chrome</strong> (bukan di dalam preview).
+                  <br />
+                  2. Ketuk menu <strong>⋮</strong> di pojok kanan atas.
+                  <br />
+                  3. Pilih <strong>Instal aplikasi</strong> atau <strong>Tambahkan ke layar utama</strong>.
+                </>
+              ) : (
+                <>
+                  1. Buka tautan aplikasi langsung di <strong>Chrome</strong> atau <strong>Microsoft Edge</strong> (bukan di dalam preview).
+                  <br />
+                  2. Klik ikon <strong>Instal (komputer/tanda +)</strong> di sisi kanan address bar.
+                  <br />
+                  3. Atau buka menu browser (<strong>⋮</strong> / <strong>⋯</strong>) → <strong>Apps</strong> → <strong>Instal PLAN LIQUID 3</strong>.
+                </>
+              )}
+              {isInIframe && (
+                <>
+                  <br />
+                  <br />
+                  <em>Catatan: instalasi tidak bisa dijalankan di dalam iframe preview — buka URL aplikasi langsung di tab browser.</em>
+                </>
+              )}
             </p>
             <button
               type="button"
               className="pwa-ios-close-btn"
-              onClick={() => setShowIOSGuide(false)}
+              onClick={() => setShowGuide(false)}
             >
               Tutup
             </button>

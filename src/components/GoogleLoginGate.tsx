@@ -173,13 +173,13 @@ export const GoogleLoginGate: React.FC<GoogleLoginGateProps> = ({
               : 'Menunggu Verifikasi Admin'}
           </h1>
 
-          <p className="auth-verify-desc">
-            {isChecking
-              ? 'Menghubungkan ke server untuk memeriksa persetujuan akun Anda.'
-              : isRejected
-              ? `Akun Anda belum disetujui atau aksesnya sedang dicabut untuk workspace produksi. Hubungi admin (${ADMIN_EMAIL}) apabila Anda membutuhkan peninjauan ulang.`
-              : `Akun Anda telah terdaftar dalam antrean persetujuan. Admin (${ADMIN_EMAIL}) harus menyetujui akun Anda terlebih dahulu sebelum dapat membuka map dan planning.`}
-          </p>
+          {(isChecking || isRejected) && (
+            <p className="auth-verify-desc">
+              {isChecking
+                ? 'Menghubungkan ke server untuk memeriksa persetujuan akun Anda.'
+                : `Akun Anda belum disetujui atau aksesnya sedang dicabut untuk workspace produksi. Hubungi admin (${ADMIN_EMAIL}) apabila Anda membutuhkan peninjauan ulang.`}
+            </p>
+          )}
 
           <div className="auth-verify-account-box">
             <div className="auth-verify-row">

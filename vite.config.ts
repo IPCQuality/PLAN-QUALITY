@@ -8,6 +8,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
+      injectRegister: 'auto',
       includeAssets: [
         'favicon.ico',
         'favicon.svg',
@@ -21,11 +22,15 @@ export default defineConfig({
         name: 'PLAN LIQUID 3',
         short_name: 'PLAN LIQUID',
         description: 'AI Assisted CQI Machine Planning and Shift Allocation System',
+        lang: 'id',
         theme_color: '#0f172a',
         background_color: '#0f172a',
         display: 'standalone',
+        orientation: 'any',
         start_url: '/',
         scope: '/',
+        prefer_related_applications: false,
+        categories: ['productivity', 'business'],
         icons: [
           {
             src: '/pwa/icons/pwa-192x192.png',
@@ -50,6 +55,10 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,json}'],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+        cleanupOutdatedCaches: true,
+        clientsClaim: true,
+        skipWaiting: true,
+        navigateFallback: 'index.html',
         navigateFallbackDenylist: [/^\/api\//],
         runtimeCaching: [
           {
@@ -84,7 +93,7 @@ export default defineConfig({
       },
       devOptions: {
         enabled: true,
-        type: 'module',
+        type: 'classic',
       },
     }),
   ],

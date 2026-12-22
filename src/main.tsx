@@ -6,6 +6,7 @@ import './styles/auth.css';
 import './styles/map.css';
 import './styles/config.css';
 
+import './hooks/usePWAInstall';
 import { registerSW } from 'virtual:pwa-register';
 
 registerSW({ immediate: true });
