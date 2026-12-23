@@ -89,12 +89,6 @@ export interface PlanSlot {
   totalMachines?: number;
 }
 
-export interface SpecialAssignments {
-  qcPassed: string[];
-  milStd: string;
-  supportFg: string;
-}
-
 export interface ActivePlanning {
   slots: PlanSlot[];
   unassignedMachines: MachineNode[];
@@ -182,44 +176,6 @@ export interface MasterMapLineBox {
   textColor?: string;
 }
 
-export interface MasterMapDoc {
-  masterId: 'map';
-  machines: (MachineNode & { qtytimbang?: number })[];
-  cqis: (CqiNode & { priority?: string[] })[];
-  labels: LabelNode[];
-  lines: MasterMapLineBox[];
-  updatedBy: string;
-  createdAt?: unknown;
-  updatedAt?: unknown;
-}
-
-export interface MasterManpowerDoc {
-  masterId: 'manpower';
-  core: ManpowerPerson[];
-  nonCore: ManpowerPerson[];
-  longShift: ManpowerPerson[];
-  updatedBy: string;
-  createdAt?: unknown;
-  updatedAt?: unknown;
-}
-
-export interface MasterManpowerCoreDoc {
-  masterId: 'manpower_core';
-  core: ManpowerPerson[];
-  updatedBy: string;
-  createdAt?: unknown;
-  updatedAt?: unknown;
-}
-
-export interface MasterManpowerNonCoreDoc {
-  masterId: 'manpower_non_core';
-  nonCore: ManpowerPerson[];
-  longShift: ManpowerPerson[];
-  updatedBy: string;
-  createdAt?: unknown;
-  updatedAt?: unknown;
-}
-
 export interface MasterAiLearningEntry {
   machineId: string;
   machineName: string;
@@ -228,61 +184,6 @@ export interface MasterAiLearningEntry {
   cqiName: string;
   shift?: number;
   weight: number;
-}
-
-export interface MasterAiLearningDoc {
-  masterId: 'ai_learning';
-  priorityRule: string;
-  maxCoreMachines: number;
-  maxWithNonCore: number;
-  entries: MasterAiLearningEntry[];
-  updatedBy: string;
-  createdAt?: unknown;
-  updatedAt?: unknown;
-}
-
-export interface UserManpowerCoreDoc {
-  userId: string;
-  category: 'core';
-  core: string[];
-  ot: string[];
-  ww: string[];
-  createdAt?: unknown;
-  updatedAt?: unknown;
-}
-
-export interface UserManpowerNonCoreDoc {
-  userId: string;
-  category: 'non_core';
-  nonCore: string[];
-  qcPassed: string[];
-  nclsCount: number;
-  milStd: string;
-  supportFg: string;
-  createdAt?: unknown;
-  updatedAt?: unknown;
-}
-
-export interface UserManpowerRosterDoc {
-  userId: string;
-  category: 'roster';
-  core: ManpowerPerson[];
-  nonCore: ManpowerPerson[];
-  createdAt?: unknown;
-  updatedAt?: unknown;
-}
-
-export type UserRole = 'Admin' | 'Pengawas' | 'Tamu';
-
-export interface UserProfile {
-  userId: string;
-  email: string;
-  displayName: string;
-  photoURL: string;
-  role: UserRole;
-  migratedLocalHistory: boolean;
-  createdAt?: unknown;
-  updatedAt?: unknown;
 }
 
 export interface WorkspaceState {
@@ -301,21 +202,6 @@ export interface WorkspaceState {
   masterSpreadsheetId: string;
   masterSpreadsheetUrl: string;
   masterSpreadsheetTitle: string;
-  createdAt?: unknown;
-  updatedAt?: unknown;
-}
-
-export type AccessRequestStatus = 'pending' | 'approved' | 'rejected';
-
-export interface AccessRequestRecord {
-  userId: string;
-  email: string;
-  displayName: string;
-  provider: 'password' | 'google.com';
-  role: 'Pengawas';
-  status: AccessRequestStatus;
-  reviewedBy: string;
-  note: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

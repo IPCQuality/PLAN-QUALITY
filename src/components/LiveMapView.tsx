@@ -28,15 +28,6 @@ export interface FullMapData {
   lines: MapLineBox[];
 }
 
-export interface AppUserSummary {
-  uid: string;
-  displayName: string | null;
-  email: string | null;
-  emailVerified: boolean;
-  photoURL: string | null;
-  providerData: Array<{ providerId: string; photoURL?: string | null }>;
-}
-
 interface LiveMapViewProps {
   theme: 'light' | 'dark';
   mapData: FullMapData;

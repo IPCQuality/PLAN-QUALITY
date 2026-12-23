@@ -844,28 +844,81 @@ export const rule = {
 
     if (numPeople === 2) {
       const target = Math.round(machines.length / 2);
-      let bestSubset: number[] = [];
-      let bestDiff = Infinity;
       const n = wsList.length;
-      const totalCombinations = 1 << n;
 
-      for (let mask = 0; mask < totalCombinations; mask++) {
-        let sum = 0;
-        const current: number[] = [];
-        for (let i = 0; i < n; i++) {
-          if (mask & (1 << i)) {
-            sum += wsList[i].machines.length;
-            current.push(i);
+      const bucketSpread = (items: MachineNode[]): number => {
+        if (items.length <= 1) return 0;
+        let sumR = 0;
+        let sumC = 0;
+        const pts = items.map((m) => {
+          const p = geo.getCoords(m);
+          sumR += p.row;
+          sumC += p.col;
+          return p;
+        });
+        const meanR = sumR / pts.length;
+        const meanC = sumC / pts.length;
+        let spread = 0;
+        for (const p of pts) {
+          spread += Math.hypot(p.row - meanR, p.col - meanC);
+        }
+        return spread;
+      };
+
+      const setBucket0 = new Set<number>();
+      if (n <= 12) {
+        let bestSubset: number[] = [];
+        let bestDiff = Infinity;
+        let bestSpread = Infinity;
+        const totalCombinations = 1 << n;
+
+        for (let mask = 0; mask < totalCombinations; mask++) {
+          let sum = 0;
+          const current: number[] = [];
+          for (let i = 0; i < n; i++) {
+            if (mask & (1 << i)) {
+              sum += wsList[i].machines.length;
+              current.push(i);
+            }
+          }
+          const diff = Math.abs(sum - target);
+          if (diff > bestDiff) continue;
+
+          // Break equal-count ties by minimizing physical walking spread inside each zone
+          const m0: MachineNode[] = [];
+          const m1: MachineNode[] = [];
+          for (let i = 0; i < n; i++) {
+            if (mask & (1 << i)) m0.push(...wsList[i].machines);
+            else m1.push(...wsList[i].machines);
+          }
+          const spread = bucketSpread(m0) + bucketSpread(m1);
+          if (diff < bestDiff || spread + 0.01 < bestSpread) {
+            bestDiff = diff;
+            bestSpread = spread;
+            bestSubset = current;
           }
         }
-        const diff = Math.abs(sum - target);
-        if (diff < bestDiff) {
-          bestDiff = diff;
-          bestSubset = current;
+        bestSubset.forEach((idx) => setBucket0.add(idx));
+      } else {
+        // Safe fallback for >12 distinct workstations: spatial-sorted balanced split
+        const wsWithCentroid = wsList
+          .map((item, idx) => {
+            let sumC = 0;
+            item.machines.forEach((m) => {
+              sumC += geo.getCoords(m).col;
+            });
+            return { idx, len: item.machines.length, avgCol: sumC / Math.max(1, item.machines.length) };
+          })
+          .sort((a, b) => a.avgCol - b.avgCol);
+        let running = 0;
+        for (const item of wsWithCentroid) {
+          if (running < target || setBucket0.size === 0) {
+            setBucket0.add(item.idx);
+            running += item.len;
+          }
         }
       }
 
-      const setBucket0 = new Set(bestSubset);
       wsList.forEach((wsItem, idx) => {
         if (setBucket0.has(idx)) {
           buckets[0].push(...wsItem.machines);
@@ -1024,6 +1077,23 @@ export const rule = {
     };
 
     const getOverloadScore = (s: PlanSlot) => (s.machines || []).length - this.getClusterCapacityRule(s).maxCoreOnly;
+    const getComplexityScore = (s: PlanSlot) => {
+      const macs = s.machines || [];
+      const wsCount = new Set(macs.map((m) => this.getWorkstationKey(m)).filter(Boolean)).size;
+      if (macs.length <= 1) return wsCount;
+      let sumR = 0;
+      let sumC = 0;
+      const pts = macs.map((m) => {
+        const p = geo.getCoords(m);
+        sumR += p.row;
+        sumC += p.col;
+        return p;
+      });
+      const mR = sumR / pts.length;
+      const mC = sumC / pts.length;
+      const avgSpread = pts.reduce((acc, p) => acc + Math.hypot(p.row - mR, p.col - mC), 0) / pts.length;
+      return wsCount * 2 + avgSpread;
+    };
 
     const slotsByUrgency = [...sortedSlots]
       .filter((s) => this.getCqiNumber(s) !== 19)
@@ -1031,7 +1101,10 @@ export const rule = {
         const oA = getOverloadScore(a);
         const oB = getOverloadScore(b);
         if (oB !== oA) return oB - oA;
-        return (b.machines || []).length - (a.machines || []).length;
+        if ((b.machines || []).length !== (a.machines || []).length) {
+          return (b.machines || []).length - (a.machines || []).length;
+        }
+        return getComplexityScore(b) - getComplexityScore(a);
       });
 
     slotsByUrgency.forEach((s) => {
@@ -1373,30 +1446,49 @@ export const rule = {
 
     if (matches.length === 0) return null;
 
-    // Prioritize matches learned from the same shift if available; fallback to canonical baseline (shift 0 / all)
-    const shiftMatches =
-      targetShift && targetShift > 0
-        ? matches.filter((p) => Number(p.shift || 0) === Number(targetShift))
-        : [];
-    const pool = shiftMatches.length > 0 ? shiftMatches : matches;
+    // Blended scoring: same-shift history gets a 2.2x boost + recency bonus,
+    // while canonical baseline (shift 0) keeps a gentle 0.45x anchor to avoid noisy overfitting.
+    const nowMs = Date.now();
+    const hasShiftTarget = Boolean(targetShift && targetShift > 0);
+    const scores: Record<number, number> = {};
+    const rawWeights: Record<number, number> = {};
 
-    const counts: Record<number, number> = {};
-    pool.forEach((p) => {
+    matches.forEach((p) => {
       const num = p.cqiNum || this.getCqiNumber(p.cqiName);
-      if (num > 0) {
-        counts[num] = (counts[num] || 0) + (p.weight || 1);
+      if (num <= 0) return;
+
+      const baseW = Math.max(1, p.weight || 1);
+      const pShift = Number(p.shift || 0);
+
+      let shiftFactor = 1.0;
+      if (hasShiftTarget) {
+        if (pShift === Number(targetShift)) shiftFactor = 2.2;
+        else if (pShift === 0) shiftFactor = 0.65;
+        else shiftFactor = 0.45;
       }
+
+      let recencyFactor = 1.0;
+      if (p.lastDate) {
+        const parsedMs = Date.parse(p.lastDate);
+        if (!Number.isNaN(parsedMs)) {
+          const ageDays = Math.max(0, (nowMs - parsedMs) / 86_400_000);
+          recencyFactor = 1.0 + 0.35 * Math.exp(-ageDays / 21);
+        }
+      }
+
+      scores[num] = (scores[num] || 0) + baseW * shiftFactor * recencyFactor;
+      rawWeights[num] = (rawWeights[num] || 0) + baseW;
     });
 
     let bestNum: number | null = null;
-    let maxWeight = 0;
-    for (const [numStr, w] of Object.entries(counts)) {
-      if (w > maxWeight) {
-        maxWeight = w;
+    let bestScore = 0;
+    for (const [numStr, sc] of Object.entries(scores)) {
+      if (sc > bestScore) {
+        bestScore = sc;
         bestNum = parseInt(numStr, 10);
       }
     }
-    return bestNum ? { cqiNum: bestNum, weight: maxWeight } : null;
+    return bestNum ? { cqiNum: bestNum, weight: Math.round(rawWeights[bestNum] || bestScore) } : null;
   },
 
   calculateHeatmapState(slots: PlanSlot[] = []) {
@@ -1467,10 +1559,138 @@ export const geo = {
   },
 };
 
+export interface PlanQualityReport {
+  score: number;
+  assignedCount: number;
+  unassignedCount: number;
+  slotCount: number;
+  avgDistance: number;
+  maxDistance: number;
+  splitWorkstations: number;
+  nonContiguousSlots: number;
+  totalOrderGaps: number;
+  crossLineCount: number;
+  loadMin: number;
+  loadMax: number;
+  loadStdDev: number;
+}
+
+const LINE_WS_ORDER_MAP: Record<string, number> = {
+  '0A': 0, '1A': 1, '2A': 2, '3A': 3, '4A': 4, '5A': 5, '6A': 6, '7A': 7, '8A': 8, '9A': 9, '10A': 10,
+  '0B': 0, '1B': 1, '2B': 2, '3B': 3, '4B': 4, '5B': 5, '6B': 6, '7B': 7, '8B': 8, '9B': 9, '10B': 10, '11B': 11,
+  '1C': 1, '2C': 2, '3C': 3, '4C': 4, '5C': 5, '6C': 6, '7C': 7, '8C': 8, '9C': 9, '10C': 10,
+};
+
+const FACTORY_NATURAL_TOPOLOGY: Record<string, number> = {
+  '0A': 1, '1A': 1, '2A': 2, '3A': 3, '4A': 4, '5A': 5, '6A': 6, '7A': 7, '8A': 8, '9A': 9, '10A': 10,
+  '1B': 11, '2B': 13, '3B': 21, '5B': 14, '7B': 15, '9B': 16, '10B': 25,
+  '4B': 22, '8B': 22, '0B': 23, '6B': 23, '11B': 17,
+  '1C': 12, '2C': 12, '3C': 18, '4C': 17, '5C': 20, '6C': 20, '7C': 20, '8C': 18, '9C': 18, '10C': 20, '0C': 18,
+  WW: 24, OT: 19,
+};
+
+const LINE_SORT_PRIORITY: Record<string, number> = {
+  'LINE A': 1, 'LINE B': 2, 'LINE C': 3, 'LINE WW': 4, 'LINE OT': 5,
+};
+
+function getMachineLineKeyFast(m: MachineNode): 'LINE A' | 'LINE B' | 'LINE C' | 'LINE OT' | 'LINE WW' {
+  if (rule.isOtMachine(m)) return 'LINE OT';
+  if (rule.isWwMachine(m)) return 'LINE WW';
+  if (rule.isMachineLineA(m)) return 'LINE A';
+  if (rule.isMachineLineB(m)) return 'LINE B';
+  return 'LINE C';
+}
+
 export const BrainAI = {
   ...rule,
   rule,
   geo,
+
+  evaluatePlan(slots: PlanSlot[] = [], unassignedMachines: MachineNode[] = []): PlanQualityReport {
+    const regSlots = (slots || []).filter((s) => s.cqiNum !== 19 && s.cqiNum !== 24);
+    let totalDist = 0;
+    let maxDistance = 0;
+    let assignedCount = 0;
+    let crossLineCount = 0;
+    let nonContiguousSlots = 0;
+    let totalOrderGaps = 0;
+    const wsToSlots = new Map<string, Set<number>>();
+
+    for (const s of slots || []) {
+      const slotWss = new Set<string>();
+      for (const m of s.machines || []) {
+        const d = geo.getDistance(m, s);
+        totalDist += d;
+        if (d > maxDistance) maxDistance = d;
+        assignedCount++;
+        if (s.cqiNum !== 19 && s.cqiNum !== 24 && getMachineLineKeyFast(m) !== s.line) {
+          crossLineCount++;
+        }
+        const ws = rule.getWorkstationKey(m);
+        if (ws) {
+          slotWss.add(ws);
+          let set = wsToSlots.get(ws);
+          if (!set) {
+            set = new Set<number>();
+            wsToSlots.set(ws, set);
+          }
+          set.add(s.cqiNum);
+        }
+      }
+      const orders = Array.from(slotWss)
+        .map((w) => LINE_WS_ORDER_MAP[w])
+        .filter((o) => o !== undefined)
+        .sort((a, b) => a - b);
+      if (orders.length >= 2) {
+        const gap = orders[orders.length - 1] - orders[0] - (orders.length - 1);
+        if (gap > 0) {
+          nonContiguousSlots++;
+          totalOrderGaps += gap;
+        }
+      }
+    }
+
+    let splitWorkstations = 0;
+    wsToSlots.forEach((set) => {
+      if (set.size > 1) splitWorkstations++;
+    });
+
+    const loads = regSlots.map((s) => (s.machines || []).length);
+    const mean = loads.length ? loads.reduce((a, b) => a + b, 0) / loads.length : 0;
+    const loadStdDev = loads.length
+      ? Math.sqrt(loads.reduce((a, b) => a + (b - mean) ** 2, 0) / loads.length)
+      : 0;
+    const loadMin = loads.length ? Math.min(...loads) : 0;
+    const loadMax = loads.length ? Math.max(...loads) : 0;
+    const avgDistance = assignedCount > 0 ? totalDist / assignedCount : 0;
+    const unassignedCount = (unassignedMachines || []).length;
+
+    const penalty =
+      avgDistance * 3.2 +
+      Math.max(0, maxDistance - 6) * 1.4 +
+      splitWorkstations * 6 +
+      totalOrderGaps * 2.2 +
+      crossLineCount * 2.0 +
+      loadStdDev * 4.0 +
+      unassignedCount * 1.5;
+    const score = Math.max(0, Math.min(100, Math.round(100 - penalty)));
+
+    return {
+      score,
+      assignedCount,
+      unassignedCount,
+      slotCount: (slots || []).length,
+      avgDistance: Number(avgDistance.toFixed(2)),
+      maxDistance: Number(maxDistance.toFixed(2)),
+      splitWorkstations,
+      nonContiguousSlots,
+      totalOrderGaps,
+      crossLineCount,
+      loadMin,
+      loadMax,
+      loadStdDev: Number(loadStdDev.toFixed(2)),
+    };
+  },
 
   generatePlan(
     machines: MachineNode[],
@@ -1496,23 +1716,128 @@ export const BrainAI = {
     });
     if (readyCqis.length === 0) return { slots: [], unassignedMachines: runningMachines };
 
+    // Fast precomputed caches for machines and CQIs (cuts runtime drastically)
     const readyCqiMap = new Map<number, CqiNode>();
+    const cqiCoordsCache = new Map<number, { row: number; col: number }>();
+    const cqiLineCache = new Map<number, string>();
     readyCqis.forEach((c) => {
       const num = rule.getCqiNumber(c);
-      if (num > 0) readyCqiMap.set(num, c);
+      if (num > 0) {
+        readyCqiMap.set(num, c);
+        cqiCoordsCache.set(num, geo.getCoords(c));
+        cqiLineCache.set(num, rule.getCqiPrimaryLine(c));
+      }
     });
 
-    const FACTORY_NATURAL_TOPOLOGY: Record<string, number> = {
-      '0A': 1, '1A': 1, '2A': 2, '3A': 3, '4A': 4, '5A': 5, '6A': 6, '7A': 7, '8A': 8, '9A': 9, '10A': 10,
-      '1B': 11, '2B': 13, '3B': 21, '5B': 14, '7B': 15, '9B': 16, '10B': 25,
-      '4B': 22, '8B': 22, '0B': 23, '6B': 23, '11B': 17,
-      '1C': 12, '2C': 12, '3C': 18, '4C': 17, '5C': 20, '6C': 20, '7C': 20, '8C': 18, '9C': 18, '10C': 20, '0C': 18,
-      WW: 24, OT: 19,
+    const mKey = (m: MachineNode) => m.id || m.name;
+    const mCoordsCache = new Map<string, { row: number; col: number }>();
+    const mWsCache = new Map<string, string>();
+    const mLineCache = new Map<string, 'LINE A' | 'LINE B' | 'LINE C' | 'LINE OT' | 'LINE WW'>();
+    const mClusterCache = new Map<string, string>();
+    const mCatCache = new Map<string, string>();
+    const mLearnedCache = new Map<string, { cqiNum: number; weight: number } | null>();
+
+    for (const m of runningMachines) {
+      const k = mKey(m);
+      mCoordsCache.set(k, geo.getCoords(m));
+      mWsCache.set(k, rule.getWorkstationKey(m));
+      mLineCache.set(k, getMachineLineKeyFast(m));
+      const cg = rule.getMachineClusterGroup(m);
+      mClusterCache.set(k, cg);
+      mCatCache.set(k, rule.getClusterGroupCategory(cg));
+      mLearnedCache.set(k, rule.getLearnedMatchForMachine(m, config.shift));
+    }
+
+    const getMCoords = (m: MachineNode) => mCoordsCache.get(mKey(m)) || geo.getCoords(m);
+    const getMWs = (m: MachineNode) => mWsCache.get(mKey(m)) || '';
+    const getMLine = (m: MachineNode) => mLineCache.get(mKey(m)) || getMachineLineKeyFast(m);
+    const getMCluster = (m: MachineNode) => mClusterCache.get(mKey(m)) || rule.getMachineClusterGroup(m);
+    const getMCat = (m: MachineNode) => mCatCache.get(mKey(m)) || rule.getClusterGroupCategory(getMCluster(m));
+    const getCCoords = (cNum: number) => cqiCoordsCache.get(cNum) || geo.getCoords(readyCqiMap.get(cNum) || cNum);
+    const getCLine = (cNum: number) => cqiLineCache.get(cNum) || rule.getCqiPrimaryLine(readyCqiMap.get(cNum) || cNum);
+
+    const distMC = (m: MachineNode, cNum: number): number => {
+      const pm = getMCoords(m);
+      const pc = getCCoords(cNum);
+      if (pm.row <= 0 || pc.row <= 0) return 999;
+      return Math.hypot(pm.row - pc.row, pm.col - pc.col);
+    };
+
+    const distPts = (a: { row: number; col: number }, b: { row: number; col: number }): number => {
+      if (a.row <= 0 || b.row <= 0) return 999;
+      return Math.hypot(a.row - b.row, a.col - b.col);
+    };
+
+    const getCentroid = (macs: MachineNode[]): { row: number; col: number } => {
+      if (macs.length === 0) return { row: 0, col: 0 };
+      let sumR = 0;
+      let sumC = 0;
+      for (const m of macs) {
+        const p = getMCoords(m);
+        sumR += p.row;
+        sumC += p.col;
+      }
+      return { row: sumR / macs.length, col: sumC / macs.length };
+    };
+
+    const getWsOrderGap = (wsA: string, wsB: string): number => {
+      const idxA = LINE_WS_ORDER_MAP[wsA];
+      const idxB = LINE_WS_ORDER_MAP[wsB];
+      if (idxA !== undefined && idxB !== undefined) return Math.abs(idxA - idxB);
+      return 4;
+    };
+
+    const isCompatibleWithMachines = (m: MachineNode, existing: MachineNode[], cqiNum: number): boolean => {
+      if (cqiNum === 19) return rule.isOtMachine(m);
+      if (rule.isOtMachine(m)) return false;
+      if (cqiNum === 24) return rule.isWwMachine(m);
+      if (rule.isWwMachine(m)) return false;
+
+      const mGroup = getMCluster(m);
+      const mCat = getMCat(m);
+      const cLine = getCLine(cqiNum);
+
+      if (mGroup === 'BOTOL' && rule.isMachineLineB(m) && cLine !== 'LINE B') return false;
+      if (mCat === 'GROUP_2' && cLine === 'LINE A') return false;
+
+      for (let i = 0; i < existing.length; i++) {
+        if (!rule.isClusterMixingAllowed(mGroup, getMCluster(existing[i]))) return false;
+      }
+      return true;
+    };
+
+    const isBundleCompatibleWithCqi = (macs: MachineNode[], cqiNum: number): boolean => {
+      const acc: MachineNode[] = [];
+      for (const m of macs) {
+        if (!isCompatibleWithMachines(m, acc, cqiNum)) return false;
+        acc.push(m);
+      }
+      return true;
+    };
+
+    const getLocalLearnedBonus = (m: MachineNode, cqiNum: number, sameLineOnly = true): number => {
+      const mLine = getMLine(m);
+      const cLine = getCLine(cqiNum);
+      if (sameLineOnly && mLine !== cLine) return 0;
+      const dist = distMC(m, cqiNum);
+      // Only let learned history act as a local preference between nearby CQIs (never across the floor)
+      if (dist > 6.5) return 0;
+
+      const learned = mLearnedCache.get(mKey(m));
+      if (learned && learned.cqiNum === cqiNum) {
+        return Math.min(1.8, 0.35 + Math.log1p(learned.weight) * 0.55);
+      }
+      const mId = String(m.id || '').toUpperCase();
+      const mName = String(m.name || m.id || '').toUpperCase();
+      const ws = getMWs(m);
+      const natural =
+        CANONICAL_MACHINE_OVERRIDES[mId] ?? CANONICAL_MACHINE_OVERRIDES[mName] ?? FACTORY_NATURAL_TOPOLOGY[ws];
+      return natural === cqiNum ? 0.55 : 0;
     };
 
     const createSlot = (cqiNum: number): PlanSlot => {
       const cObj = readyCqiMap.get(cqiNum) || { id: `CQI-${cqiNum}`, name: `CQI ${cqiNum}`, status: 'ON' };
-      const coords = geo.getCoords(cObj);
+      const coords = getCCoords(cqiNum);
       return {
         cqi: cObj,
         cqiNum,
@@ -1520,7 +1845,7 @@ export const BrainAI = {
         name: cObj.name || `CQI ${cqiNum}`,
         row: coords.row,
         col: coords.col,
-        line: rule.getCqiPrimaryLine(cObj),
+        line: getCLine(cqiNum),
         machines: [],
         core: 1,
         coreNames: [],
@@ -1528,6 +1853,17 @@ export const BrainAI = {
         longshift: [],
         workstations: [],
       };
+    };
+
+    const refreshWorkstations = (slot: PlanSlot) => {
+      const wsSet = new Set<string>();
+      for (const m of slot.machines) {
+        const ws = getMWs(m);
+        if (ws) wsSet.add(ws);
+      }
+      slot.workstations = Array.from(wsSet).sort(
+        (a, b) => (LINE_WS_ORDER_MAP[a] ?? 99) - (LINE_WS_ORDER_MAP[b] ?? 99)
+      );
     };
 
     const assignedMachineIds = new Set<string>();
@@ -1538,9 +1874,9 @@ export const BrainAI = {
     };
     const assignMachineToSlot = (m: MachineNode, slot: PlanSlot) => {
       slot.machines.push(m);
-      const ws = rule.getWorkstationKey(m);
+      const ws = getMWs(m);
       if (ws && !slot.workstations.includes(ws)) slot.workstations.push(ws);
-      assignedMachineIds.add(m.id || m.name);
+      assignedMachineIds.add(mKey(m));
     };
 
     // 0. Pre-computation: Calculate real manpower capacity before distributing machines
@@ -1552,53 +1888,51 @@ export const BrainAI = {
     const otNum = capReport.otCount;
     const wwNum = capReport.wwCount;
     const targetCqiCount = capReport.targetCqiCount;
+    const allowedSlotsAt6 = capReport.slotsWith1Support;
+    const allowedSlotsAt8 = capReport.slotsWith2Support;
 
-    // Real support allowances:
-    // Exactly how many regular slots can be expanded beyond 4 machines based on real support available:
-    const allowedSlotsAt6 = capReport.slotsWith1Support; // slots permitted to have 5-6 machines
-    const allowedSlotsAt8 = capReport.slotsWith2Support; // slots permitted to have 7-8 machines
-
-    const canSlotExpandTo6 = (slot: PlanSlot, slotsList: PlanSlot[]): boolean => {
-      if (slot.cqiNum === 19) return false;
-      if (slot.machines.length > 4) return true;
-      const curOver4 = slotsList.filter((s) => s.cqiNum !== 19 && s.machines.length > 4).length;
-      return curOver4 < allowedSlotsAt6;
-    };
-
-    const canSlotExpandTo8 = (slot: PlanSlot, slotsList: PlanSlot[]): boolean => {
-      if (slot.cqiNum === 19) return false;
-      if (slot.machines.length > 6) return true;
-      const curOver6 = slotsList.filter((s) => s.cqiNum !== 19 && s.machines.length > 6).length;
-      return curOver6 < allowedSlotsAt8;
-    };
-
-    const getPrimaryCoreCap = (cqiNum: number) => (cqiNum === 19 ? 2 : 4);
-
-    // Line lookup helpers
-    const getMachineLineKey = (m: MachineNode): 'LINE A' | 'LINE B' | 'LINE C' | 'LINE OT' | 'LINE WW' => {
-      if (rule.isOtMachine(m)) return 'LINE OT';
-      if (rule.isWwMachine(m)) return 'LINE WW';
-      if (rule.isMachineLineA(m)) return 'LINE A';
-      if (rule.isMachineLineB(m)) return 'LINE B';
-      return 'LINE C';
-    };
-
-    const getLocalLearnedBonus = (m: MachineNode, cqiNum: number, sameLineOnly = true): number => {
-      const mLine = getMachineLineKey(m);
-      const cLine = rule.getCqiPrimaryLine(readyCqiMap.get(cqiNum) || cqiNum);
-      if (sameLineOnly && mLine !== cLine) return 0;
-      const dist = geo.getDistance(m, readyCqiMap.get(cqiNum) || cqiNum);
-      // Only let learned history act as a local tie-breaker between adjacent CQIs (never across the floor)
-      if (dist > 6.5) return 0;
-      const learned = rule.getLearnedMatchForMachine(m, config.shift);
-      if (learned && learned.cqiNum === cqiNum) {
-        return Math.min(1.4, 0.4 + learned.weight * 0.15);
+    // Check whether the current set of regular slots complies with global (allowedSlotsAt6, allowedSlotsAt8) support budget
+    const isCapacityBudgetValid = (slotsList: PlanSlot[]): boolean => {
+      let over4 = 0;
+      let over6 = 0;
+      for (const s of slotsList) {
+        const len = s.machines.length;
+        if (s.cqiNum === 19) {
+          if (len > 2) return false;
+          continue;
+        }
+        if (len > 8) return false;
+        if (len > 6) {
+          over6++;
+          over4++;
+        } else if (len > 4) {
+          over4++;
+        }
       }
-      const mId = String(m.id || '').toUpperCase();
-      const mName = String(m.name || m.id || '').toUpperCase();
-      const ws = rule.getWorkstationKey(m);
-      const natural = CANONICAL_MACHINE_OVERRIDES[mId] ?? CANONICAL_MACHINE_OVERRIDES[mName] ?? FACTORY_NATURAL_TOPOLOGY[ws];
-      return natural === cqiNum ? 0.5 : 0;
+      return over4 <= allowedSlotsAt6 && over6 <= allowedSlotsAt8;
+    };
+
+    const canSlotAcceptCount = (slot: PlanSlot, addCount: number, maxTier: 4 | 6 | 8, slotsList: PlanSlot[]): boolean => {
+      if (slot.cqiNum === 19) return slot.machines.length + addCount <= 2;
+      if (slot.cqiNum === 24) return slot.machines.length + addCount <= 4;
+      const targetLen = slot.machines.length + addCount;
+      if (targetLen > maxTier) return false;
+      if (targetLen <= 4) return true;
+      let over4Other = 0;
+      let over6Other = 0;
+      for (const s of slotsList) {
+        if (s === slot || s.cqiNum === 19 || s.cqiNum === 24) continue;
+        if (s.machines.length > 6) {
+          over6Other++;
+          over4Other++;
+        } else if (s.machines.length > 4) {
+          over4Other++;
+        }
+      }
+      if (targetLen > 6) {
+        return over4Other + 1 <= allowedSlotsAt6 && over6Other + 1 <= allowedSlotsAt8;
+      }
+      return over4Other + 1 <= allowedSlotsAt6;
     };
 
     // 1. Allocate special OT (CQI 19) & WW (CQI 24) first
@@ -1614,19 +1948,10 @@ export const BrainAI = {
       }
     });
 
-    const lineOrderMap: Record<string, number> = {
-      '0A': 0, '1A': 1, '2A': 2, '3A': 3, '4A': 4, '5A': 5, '6A': 6, '7A': 7, '8A': 8, '9A': 9, '10A': 10,
-      '0B': 0, '1B': 1, '2B': 2, '3B': 3, '4B': 4, '5B': 5, '6B': 6, '7B': 7, '8B': 8, '9B': 9, '10B': 10, '11B': 11,
-      '1C': 1, '2C': 2, '3C': 3, '4C': 4, '5C': 5, '6C': 6, '7C': 7, '8C': 8, '9C': 9, '10C': 10,
-    };
-    const lineSortPriority: Record<string, number> = {
-      'LINE A': 1, 'LINE B': 2, 'LINE C': 3, 'LINE WW': 4, 'LINE OT': 5,
-    };
-
     const regularLines = ['LINE A', 'LINE B', 'LINE C'] as const;
     type RegularLine = (typeof regularLines)[number];
 
-    // 2. Compute quota per line (kept within each line's READY CQIs first)
+    // 2. Compute quota per line using real G1/G2 cluster deficits (never starving a group!)
     const lineData = new Map<
       RegularLine,
       {
@@ -1640,22 +1965,22 @@ export const BrainAI = {
 
     regularLines.forEach((ln) => {
       const macs = runningMachines.filter(
-        (m) => !assignedMachineIds.has(m.id || m.name) && getMachineLineKey(m) === ln
+        (m) => !assignedMachineIds.has(mKey(m)) && getMLine(m) === ln
       );
-      const g1 = macs.filter((m) => rule.getClusterGroupCategory(rule.getMachineClusterGroup(m)) === 'GROUP_1');
-      const g2 = macs.filter((m) => rule.getClusterGroupCategory(rule.getMachineClusterGroup(m)) !== 'GROUP_1');
+      const g1 = macs.filter((m) => getMCat(m) === 'GROUP_1');
+      const g2 = macs.filter((m) => getMCat(m) !== 'GROUP_1');
       const rCqis = Array.from(readyCqiMap.keys()).filter(
-        (n) => !activeSlotsMap.has(n) && rule.getCqiPrimaryLine(readyCqiMap.get(n)) === ln
+        (n) => !activeSlotsMap.has(n) && getCLine(n) === ln
       );
       lineData.set(ln, { machines: macs, g1, g2, readyCqis: rCqis, quota: 0 });
     });
 
     let remainingQuota = Math.max(0, targetCqiCount - activeSlotsMap.size);
 
-    // 2a. Guarantee each cluster category on each active line gets at least 1 CQI on that line if available
+    // 2a. Guarantee every active line gets at least 1 slot, then 1 per cluster category present
     const activeLinesSorted = [...regularLines]
       .filter((ln) => (lineData.get(ln)?.machines.length || 0) > 0 && (lineData.get(ln)?.readyCqis.length || 0) > 0)
-      .sort((a, b) => (lineData.get(b)!.machines.length - lineData.get(a)!.machines.length));
+      .sort((a, b) => lineData.get(b)!.machines.length - lineData.get(a)!.machines.length);
 
     activeLinesSorted.forEach((ln) => {
       if (remainingQuota <= 0) return;
@@ -1668,15 +1993,47 @@ export const BrainAI = {
     activeLinesSorted.forEach((ln) => {
       if (remainingQuota <= 0) return;
       const d = lineData.get(ln)!;
-      const needsSecondGroup = d.g1.length > 0 && d.g2.length > 0;
-      if (needsSecondGroup && d.quota < 2 && d.quota < d.readyCqis.length) {
+      if (d.g1.length > 0 && d.g2.length > 0 && d.quota < 2 && d.quota < d.readyCqis.length) {
         d.quota += 1;
         remainingQuota -= 1;
       }
     });
 
-    // 2b. Distribute remaining quota to lines still needing capacity based on real capacity allowances, then ideal 4-per-Core
-    const effectiveTierCap = allowedSlotsAt8 > 0 ? 8 : allowedSlotsAt6 > 0 ? 6 : 4;
+    // 2b. Distribute remaining quota by EXACT marginal capacity gain (G1/G2 ceil at 4, accounting for global support slots)
+    const getBestLineGroupSplit = (d: { g1: MachineNode[]; g2: MachineNode[]; quota: number }) => {
+      if (d.quota <= 0) return { q1: 0, q2: 0 };
+      let q1 = d.g1.length > 0 ? 1 : 0;
+      let q2 = d.g2.length > 0 ? 1 : 0;
+      if (q1 + q2 > d.quota) {
+        q1 = d.g1.length >= d.g2.length ? d.quota : 0;
+        q2 = d.quota - q1;
+        return { q1, q2 };
+      }
+      let extra = d.quota - (q1 + q2);
+      while (extra > 0) {
+        const g1Def = d.g1.length - q1 * 4;
+        const g2Def = d.g2.length - q2 * 4;
+        // Prioritize whichever group still has machines exceeding primary 4-cap, then higher avg load
+        if (d.g1.length > 0 && d.g2.length > 0) {
+          if (g1Def > 0 && g2Def <= 0) q1++;
+          else if (g2Def > 0 && g1Def <= 0) q2++;
+          else if (d.g1.length / q1 >= d.g2.length / q2) q1++;
+          else q2++;
+        } else if (d.g1.length > 0) {
+          q1++;
+        } else {
+          q2++;
+        }
+        extra--;
+      }
+      return { q1, q2 };
+    };
+
+    const getLineUnservedAt4 = (d: { g1: MachineNode[]; g2: MachineNode[]; quota: number }) => {
+      const { q1, q2 } = getBestLineGroupSplit(d);
+      return Math.max(0, d.g1.length - q1 * 4) + Math.max(0, d.g2.length - q2 * 4);
+    };
+
     while (remainingQuota > 0) {
       let bestLine: RegularLine | null = null;
       let bestUrgency = -Infinity;
@@ -1684,13 +2041,15 @@ export const BrainAI = {
       regularLines.forEach((ln) => {
         const d = lineData.get(ln)!;
         if (d.machines.length === 0 || d.quota >= d.readyCqis.length) return;
-        const minNeed =
-          Math.ceil(d.g1.length / effectiveTierCap) + Math.ceil(d.g2.length / effectiveTierCap);
-        const ideal4Need = Math.ceil(d.g1.length / 4) + Math.ceil(d.g2.length / 4);
+        const curUnserved = getLineUnservedAt4(d);
+        const nextUnserved = getLineUnservedAt4({ ...d, quota: d.quota + 1 });
+        const marginalRelief = curUnserved - nextUnserved; // 0..4 machines covered by adding 1 Core!
         const avgPerSlot = d.machines.length / Math.max(1, d.quota);
-        const deficitTier = d.quota < minNeed ? 1000 : 0;
-        const deficitIdeal = d.quota < ideal4Need ? 100 : 0;
-        const urgency = deficitTier + deficitIdeal + avgPerSlot;
+        const urgency =
+          (curUnserved > 0 ? 500 : 0) +
+          marginalRelief * 120 +
+          avgPerSlot * 10 +
+          (d.machines.length / Math.max(1, d.readyCqis.length));
         if (urgency > bestUrgency) {
           bestUrgency = urgency;
           bestLine = ln;
@@ -1702,46 +2061,29 @@ export const BrainAI = {
       remainingQuota -= 1;
     }
 
-    // Helper: group a set of unassigned machines into workstation units (preserving cluster separation if any)
+    // Helper: group unassigned machines into atomic workstation units
     const buildWorkstationUnits = (macList: MachineNode[]) => {
       const unitMap = new Map<string, { key: string; ws: string; machines: MachineNode[] }>();
-      macList.forEach((m) => {
-        if (assignedMachineIds.has(m.id || m.name)) return;
-        const ws = rule.getWorkstationKey(m) || (m.id || m.name);
-        const cat = rule.getClusterGroupCategory(rule.getMachineClusterGroup(m));
+      for (const m of macList) {
+        if (assignedMachineIds.has(mKey(m))) continue;
+        const ws = getMWs(m) || mKey(m);
+        const cat = getMCat(m);
         const uKey = `${ws}__${cat}`;
-        if (!unitMap.has(uKey)) unitMap.set(uKey, { key: uKey, ws, machines: [] });
-        unitMap.get(uKey)!.machines.push(m);
-      });
+        let u = unitMap.get(uKey);
+        if (!u) {
+          u = { key: uKey, ws, machines: [] };
+          unitMap.set(uKey, u);
+        }
+        u.machines.push(m);
+      }
       return Array.from(unitMap.values());
     };
 
-    // Helper: compute workstation neighbor order gap & inter-workstation spatial spread
-    const getWsOrderGap = (wsA: string, wsB: string): number => {
-      const idxA = lineOrderMap[wsA];
-      const idxB = lineOrderMap[wsB];
-      if (idxA !== undefined && idxB !== undefined) return Math.abs(idxA - idxB);
-      return 4;
-    };
-
-    const getCentroid = (macs: MachineNode[]): { row: number; col: number } => {
-      if (macs.length === 0) return { row: 0, col: 0 };
-      let sumR = 0;
-      let sumC = 0;
-      macs.forEach((m) => {
-        const c = geo.getCoords(m);
-        sumR += c.row;
-        sumC += c.col;
-      });
-      return { row: sumR / macs.length, col: sumC / macs.length };
-    };
-
-    // Helper: assign WHOLE workstations atomically to 1 compatible slot (1 WS -> 1 CQI priority!)
-    // When a slot already holds 1 workstation, strongly prioritize taking a NEIGHBORING workstation!
     const assignWholeWorkstations = (
       candidateMachines: MachineNode[],
       candidateSlots: PlanSlot[],
-      capLimitFn: (slot: PlanSlot) => number,
+      maxTier: 4 | 6 | 8,
+      seedEmptyOnly: boolean,
       sameLineBonus: boolean
     ) => {
       let progressed = true;
@@ -1750,115 +2092,133 @@ export const BrainAI = {
         const units = buildWorkstationUnits(candidateMachines);
         if (units.length === 0) break;
 
+        const allSlotsNow = Array.from(activeSlotsMap.values());
         let bestUnit: { ws: string; machines: MachineNode[] } | null = null;
         let bestSlot: PlanSlot | null = null;
         let bestScore = Infinity;
 
-        units.forEach((u) => {
+        for (const u of units) {
           const uCentroid = getCentroid(u.machines);
-          candidateSlots.forEach((s) => {
-            const cap = capLimitFn(s);
-            if (s.machines.length + u.machines.length > cap) return;
-            // Verify every machine in the WS unit is cluster-compatible with slot
-            const tempSlot: PlanSlot = { ...s, machines: [...s.machines] };
+          for (const s of candidateSlots) {
+            if (seedEmptyOnly && s.machines.length > 0) continue;
+            if (!canSlotAcceptCount(s, u.machines.length, maxTier, allSlotsNow)) continue;
+
+            // Cluster compatibility check for every machine in this WS unit
+            const tempMacs = [...s.machines];
             let allCompat = true;
             for (const m of u.machines) {
-              if (!rule.canAddMachineToSlotCluster(m, tempSlot)) {
+              if (!isCompatibleWithMachines(m, tempMacs, s.cqiNum)) {
                 allCompat = false;
                 break;
               }
-              tempSlot.machines.push(m);
+              tempMacs.push(m);
             }
-            if (!allCompat) return;
+            if (!allCompat) continue;
 
-            const avgDist =
-              u.machines.reduce((sum, m) => sum + geo.getDistance(m, s), 0) / u.machines.length;
-            const avgBonus =
-              u.machines.reduce((sum, m) => sum + getLocalLearnedBonus(m, s.cqiNum, sameLineBonus), 0) /
-              u.machines.length;
-            const alreadyHasWs = s.machines.some((em) => rule.getWorkstationKey(em) === u.ws);
-            const wsCohesionBonus = alreadyHasWs ? 4.0 : 0;
+            let sumDist = 0;
+            let sumBonus = 0;
+            let crossLinePen = 0;
+            for (const m of u.machines) {
+              sumDist += distMC(m, s.cqiNum);
+              sumBonus += getLocalLearnedBonus(m, s.cqiNum, sameLineBonus);
+              if (!sameLineBonus && getMLine(m) !== s.line) crossLinePen += 8;
+            }
+            const avgDist = sumDist / u.machines.length;
+            const avgBonus = sumBonus / u.machines.length;
+            const avgCross = crossLinePen / u.machines.length;
 
-            // Neighbor priority: when slot already has 1+ workstation(s), favor direct neighbors!
+            const alreadyHasWs = s.machines.some((em) => getMWs(em) === u.ws);
+            const wsCohesionBonus = alreadyHasWs ? 4.5 : 0;
+
             let neighborPenalty = 0;
             if (s.machines.length > 0 && !alreadyHasWs) {
               const sCentroid = getCentroid(s.machines);
-              const interWsDist = geo.getDistance(uCentroid, sCentroid);
-              const existingWsKeys = Array.from(
-                new Set(s.machines.map((em) => rule.getWorkstationKey(em)).filter(Boolean))
-              );
-              const minOrderGap = existingWsKeys.reduce(
-                (minG, ew) => Math.min(minG, getWsOrderGap(u.ws, ew)),
-                99
-              );
-              neighborPenalty = interWsDist * 1.4 + Math.max(0, minOrderGap - 1) * 2.2;
+              const interWsDist = distPts(uCentroid, sCentroid);
+              let minOrderGap = 99;
+              for (const em of s.machines) {
+                const ew = getMWs(em);
+                if (ew) {
+                  const g = getWsOrderGap(u.ws, ew);
+                  if (g < minOrderGap) minOrderGap = g;
+                }
+              }
+              if (minOrderGap < 99) {
+                neighborPenalty = interWsDist * 1.45 + Math.max(0, minOrderGap - 1) * 2.5;
+              } else {
+                neighborPenalty = interWsDist * 1.45;
+              }
             }
 
-            const sizePriority = s.machines.length === 0 ? -u.machines.length * 1.2 : -u.machines.length * 0.4;
-            const score = avgDist + neighborPenalty - avgBonus - wsCohesionBonus + sizePriority + s.machines.length * 0.03;
+            const sizeBias = s.machines.length === 0 ? -u.machines.length * 1.15 : -u.machines.length * 0.45;
+            const loadTie = s.machines.length * 0.08;
+            const score = avgDist + avgCross + neighborPenalty - avgBonus - wsCohesionBonus + sizeBias + loadTie;
             if (score < bestScore) {
               bestScore = score;
               bestUnit = u;
               bestSlot = s;
             }
-          });
-        });
+          }
+        }
 
         if (bestUnit && bestSlot) {
-          const targetSlot = bestSlot as PlanSlot;
-          const targetUnit = bestUnit as { ws: string; machines: MachineNode[] };
-          targetUnit.machines.forEach((m) => assignMachineToSlot(m, targetSlot));
+          for (const m of bestUnit.machines) assignMachineToSlot(m, bestSlot);
           progressed = true;
         }
       }
     };
 
-    // Helper: greedy global nearest-(machine, slot) assignment for remaining machines that couldn't fit whole
-    // Strongly favors slots that ALREADY contain machines from the same WS or a NEIGHBORING WS!
     const assignNearestPairs = (
       candidateMachines: MachineNode[],
       candidateSlots: PlanSlot[],
-      capLimitFn: (slot: PlanSlot) => number,
+      maxTier: 4 | 6 | 8,
       sameLineBonus: boolean
     ) => {
       let progressed = true;
       while (progressed) {
         progressed = false;
+        const allSlotsNow = Array.from(activeSlotsMap.values());
         let bestMachine: MachineNode | null = null;
         let bestSlot: PlanSlot | null = null;
         let bestScore = Infinity;
 
-        const openSlots = candidateSlots.filter((s) => s.machines.length < capLimitFn(s));
+        const openSlots = candidateSlots.filter((s) => canSlotAcceptCount(s, 1, maxTier, allSlotsNow));
         if (openSlots.length === 0) break;
 
-        candidateMachines.forEach((m) => {
-          if (assignedMachineIds.has(m.id || m.name)) return;
-          const mWs = rule.getWorkstationKey(m);
-          openSlots.forEach((s) => {
-            if (!rule.canAddMachineToSlotCluster(m, s)) return;
-            const dist = geo.getDistance(m, s);
+        for (const m of candidateMachines) {
+          if (assignedMachineIds.has(mKey(m))) continue;
+          const mWs = getMWs(m);
+          const mLine = getMLine(m);
+          for (const s of openSlots) {
+            if (!isCompatibleWithMachines(m, s.machines, s.cqiNum)) continue;
+            const dist = distMC(m, s.cqiNum);
             const bonus = getLocalLearnedBonus(m, s.cqiNum, sameLineBonus);
-            const sameWsBonus = mWs && s.machines.some((em) => rule.getWorkstationKey(em) === mWs) ? 3.5 : 0;
+            const crossPen = !sameLineBonus && mLine !== s.line ? 8 : 0;
+            const sameWsBonus = mWs && s.machines.some((em) => getMWs(em) === mWs) ? 4.2 : 0;
+
             let neighborPenalty = 0;
             if (s.machines.length > 0 && sameWsBonus === 0 && mWs) {
               const sCentroid = getCentroid(s.machines);
-              const existingWsKeys = Array.from(
-                new Set(s.machines.map((em) => rule.getWorkstationKey(em)).filter(Boolean))
-              );
-              const minOrderGap = existingWsKeys.reduce(
-                (minG, ew) => Math.min(minG, getWsOrderGap(mWs, ew)),
-                99
-              );
-              neighborPenalty = geo.getDistance(m, sCentroid) * 0.9 + Math.max(0, minOrderGap - 1) * 1.5;
+              let minOrderGap = 99;
+              for (const em of s.machines) {
+                const ew = getMWs(em);
+                if (ew) {
+                  const g = getWsOrderGap(mWs, ew);
+                  if (g < minOrderGap) minOrderGap = g;
+                }
+              }
+              neighborPenalty =
+                distPts(getMCoords(m), sCentroid) * 0.95 +
+                (minOrderGap < 99 ? Math.max(0, minOrderGap - 1) * 1.8 : 0);
             }
-            const score = dist + neighborPenalty - bonus - sameWsBonus + s.machines.length * 0.04;
+
+            const score = dist + crossPen + neighborPenalty - bonus - sameWsBonus + s.machines.length * 0.08;
             if (score < bestScore) {
               bestScore = score;
               bestMachine = m;
               bestSlot = s;
             }
-          });
-        });
+          }
+        }
 
         if (bestMachine && bestSlot) {
           assignMachineToSlot(bestMachine, bestSlot);
@@ -1867,133 +2227,7 @@ export const BrainAI = {
       }
     };
 
-    // Helper: workstation-preserving & neighbor-grouping swap refinement between slots on the same line
-    const refineSameLineSwaps = (lineSlots: PlanSlot[], slotCapFn: (s: PlanSlot) => number) => {
-      if (lineSlots.length < 2) return;
-
-      const slotScore = (s: PlanSlot): number => {
-        if (s.machines.length === 0) return 0;
-        const cqiDistSum = s.machines.reduce((sum, m) => sum + geo.getDistance(m, s), 0);
-        const wsList = Array.from(new Set(s.machines.map((m) => rule.getWorkstationKey(m)).filter(Boolean)));
-        let wsSpanPenalty = 0;
-        if (wsList.length >= 2) {
-          const orders = wsList.map((w) => lineOrderMap[w]).filter((o) => o !== undefined);
-          if (orders.length >= 2) {
-            const span = Math.max(...orders) - Math.min(...orders);
-            wsSpanPenalty += Math.max(0, span - (wsList.length - 1)) * 3.0;
-          }
-          const cent = getCentroid(s.machines);
-          wsSpanPenalty += s.machines.reduce((sum, m) => sum + geo.getDistance(m, cent), 0) * 0.7;
-        }
-        return cqiDistSum + wsSpanPenalty;
-      };
-
-      const countSharedWsPenalty = (s1: PlanSlot, s2: PlanSlot): number => {
-        const wsSet1 = new Set(s1.machines.map((m) => rule.getWorkstationKey(m)).filter(Boolean));
-        const wsSet2 = new Set(s2.machines.map((m) => rule.getWorkstationKey(m)).filter(Boolean));
-        let shared = 0;
-        wsSet1.forEach((w) => {
-          if (wsSet2.has(w)) shared++;
-        });
-        return shared * 8;
-      };
-
-      const isClusterValid = (macs: MachineNode[], refSlot: PlanSlot): boolean => {
-        const testSlot: PlanSlot = { ...refSlot, machines: [] };
-        for (const m of macs) {
-          if (!rule.canAddMachineToSlotCluster(m, testSlot)) return false;
-          testSlot.machines.push(m);
-        }
-        return true;
-      };
-
-      // Pass A: Whole-workstation swap between two slots on the same line so neighboring WS sit together
-      let wsImproved = true;
-      let wsGuard = 0;
-      while (wsImproved && wsGuard < 25) {
-        wsImproved = false;
-        wsGuard++;
-        for (let i = 0; i < lineSlots.length; i++) {
-          for (let j = i + 1; j < lineSlots.length; j++) {
-            const s1 = lineSlots[i];
-            const s2 = lineSlots[j];
-            const ws1Keys = Array.from(new Set(s1.machines.map((m) => rule.getWorkstationKey(m)).filter(Boolean)));
-            const ws2Keys = Array.from(new Set(s2.machines.map((m) => rule.getWorkstationKey(m)).filter(Boolean)));
-            for (const w1 of ws1Keys) {
-              const w1Macs = s1.machines.filter((m) => rule.getWorkstationKey(m) === w1);
-              const s1Rest = s1.machines.filter((m) => rule.getWorkstationKey(m) !== w1);
-              for (const w2 of ws2Keys) {
-                if (w1 === w2) continue;
-                const w2Macs = s2.machines.filter((m) => rule.getWorkstationKey(m) === w2);
-                const s2Rest = s2.machines.filter((m) => rule.getWorkstationKey(m) !== w2);
-
-                const newS1Macs = [...s1Rest, ...w2Macs];
-                const newS2Macs = [...s2Rest, ...w1Macs];
-                if (newS1Macs.length > slotCapFn(s1) || newS2Macs.length > slotCapFn(s2)) continue;
-                if (!isClusterValid(newS1Macs, s1) || !isClusterValid(newS2Macs, s2)) continue;
-
-                const curTotal = slotScore(s1) + slotScore(s2) + countSharedWsPenalty(s1, s2);
-                const newS1: PlanSlot = { ...s1, machines: newS1Macs };
-                const newS2: PlanSlot = { ...s2, machines: newS2Macs };
-                const newTotal = slotScore(newS1) + slotScore(newS2) + countSharedWsPenalty(newS1, newS2);
-                if (newTotal + 0.1 < curTotal) {
-                  s1.machines = newS1Macs;
-                  s2.machines = newS2Macs;
-                  s1.workstations = Array.from(new Set(s1.machines.map((m) => rule.getWorkstationKey(m)).filter(Boolean)));
-                  s2.workstations = Array.from(new Set(s2.machines.map((m) => rule.getWorkstationKey(m)).filter(Boolean)));
-                  wsImproved = true;
-                  break;
-                }
-              }
-              if (wsImproved) break;
-            }
-          }
-        }
-      }
-
-      // Pass B: Single-machine 2-opt refinement preserving WS cohesion & neighbor span
-      let improved = true;
-      let guard = 0;
-      while (improved && guard < 30) {
-        improved = false;
-        guard++;
-        for (let i = 0; i < lineSlots.length; i++) {
-          for (let j = i + 1; j < lineSlots.length; j++) {
-            const s1 = lineSlots[i];
-            const s2 = lineSlots[j];
-            const curScore = slotScore(s1) + slotScore(s2) + countSharedWsPenalty(s1, s2);
-
-            for (let a = 0; a < s1.machines.length; a++) {
-              for (let b = 0; b < s2.machines.length; b++) {
-                const m1 = s1.machines[a];
-                const m2 = s2.machines[b];
-                const s1WithoutM1 = { ...s1, machines: s1.machines.filter((_, idx) => idx !== a) };
-                const s2WithoutM2 = { ...s2, machines: s2.machines.filter((_, idx) => idx !== b) };
-                if (
-                  !rule.canAddMachineToSlotCluster(m2, s1WithoutM1) ||
-                  !rule.canAddMachineToSlotCluster(m1, s2WithoutM2)
-                ) {
-                  continue;
-                }
-
-                const newS1: PlanSlot = { ...s1, machines: [...s1WithoutM1.machines, m2] };
-                const newS2: PlanSlot = { ...s2, machines: [...s2WithoutM2.machines, m1] };
-                const newScore = slotScore(newS1) + slotScore(newS2) + countSharedWsPenalty(newS1, newS2);
-                if (newScore + 0.05 < curScore) {
-                  s1.machines[a] = m2;
-                  s2.machines[b] = m1;
-                  s1.workstations = Array.from(new Set(s1.machines.map((m) => rule.getWorkstationKey(m)).filter(Boolean)));
-                  s2.workstations = Array.from(new Set(s2.machines.map((m) => rule.getWorkstationKey(m)).filter(Boolean)));
-                  improved = true;
-                }
-              }
-            }
-          }
-        }
-      }
-    };
-
-    // 3. Within each line, pick optimal nearest CQIs (spatial medoids) & assign whole workstations first!
+    // 3A. Pick optimal medoid CQIs per line (balanced across G1 & G2)
     regularLines.forEach((ln) => {
       const d = lineData.get(ln)!;
       if (d.machines.length === 0 || d.quota <= 0 || d.readyCqis.length === 0) return;
@@ -2002,75 +2236,43 @@ export const BrainAI = {
       if (d.quota >= d.readyCqis.length) {
         chosenLineCqis = [...d.readyCqis];
       } else {
-        // Split quota between G1 and G2 if both cluster groups exist on this line
-        let qG1 = d.g1.length > 0 ? 1 : 0;
-        let qG2 = d.g2.length > 0 ? 1 : 0;
-        if (qG1 + qG2 > d.quota) {
-          qG1 = d.g1.length >= d.g2.length ? d.quota : 0;
-          qG2 = d.quota - qG1;
-        } else {
-          let extra = d.quota - (qG1 + qG2);
-          while (extra > 0) {
-            const g1Need = d.g1.length / Math.max(1, qG1);
-            const g2Need = d.g2.length / Math.max(1, qG2);
-            if (d.g1.length > 0 && (d.g2.length === 0 || g1Need >= g2Need)) {
-              qG1++;
-            } else if (d.g2.length > 0) {
-              qG2++;
-            } else {
-              break;
-            }
-            extra--;
-          }
-        }
-
-        // Greedy facility-location medoid picker balanced across G1 and G2
+        const { q1: qG1, q2: qG2 } = getBestLineGroupSplit(d);
         const unusedLinePool = new Set(d.readyCqis);
         const pickedG1: number[] = [];
         const pickedG2: number[] = [];
+        const coverTarget = 4;
 
         const scoreGroupCandidate = (groupMachines: MachineNode[], picked: number[], cNum: number): number => {
           if (groupMachines.length === 0) return -Infinity;
-          const cNode = readyCqiMap.get(cNum);
-          // Distance improvement across group machines weighted toward closest tierMaxCap machines
           const curBestDists = groupMachines.map((m) =>
-            picked.length === 0
-              ? 30
-              : Math.min(...picked.map((p) => geo.getDistance(m, readyCqiMap.get(p))))
+            picked.length === 0 ? 30 : Math.min(...picked.map((p) => distMC(m, p)))
           );
           const gains = groupMachines
             .map((m, idx) => {
-              const newD = geo.getDistance(m, cNode) - getLocalLearnedBonus(m, cNum, true);
+              const newD = distMC(m, cNum) - getLocalLearnedBonus(m, cNum, true);
               return Math.max(0, curBestDists[idx] - newD);
             })
             .sort((a, b) => b - a);
-          const effectiveCap = allowedSlotsAt8 > 0 ? 8 : allowedSlotsAt6 > 0 ? 6 : 4;
-          const coverCount = Math.min(effectiveCap, gains.length);
+          const coverCount = Math.min(coverTarget, gains.length);
           let sumGain = 0;
           for (let i = 0; i < coverCount; i++) sumGain += gains[i];
-          for (let i = coverCount; i < gains.length; i++) sumGain += gains[i] * 0.15;
+          for (let i = coverCount; i < gains.length; i++) sumGain += gains[i] * 0.2;
           return sumGain;
         };
 
         while (pickedG1.length < qG1 || pickedG2.length < qG2) {
           if (unusedLinePool.size === 0) break;
           let bestPick: { group: 'G1' | 'G2'; cNum: number; score: number } | null = null;
-
           unusedLinePool.forEach((cNum) => {
             if (pickedG1.length < qG1) {
               const sc = scoreGroupCandidate(d.g1, pickedG1, cNum);
-              if (!bestPick || sc > bestPick.score) {
-                bestPick = { group: 'G1', cNum, score: sc };
-              }
+              if (!bestPick || sc > bestPick.score) bestPick = { group: 'G1', cNum, score: sc };
             }
             if (pickedG2.length < qG2) {
               const sc = scoreGroupCandidate(d.g2, pickedG2, cNum);
-              if (!bestPick || sc > bestPick.score) {
-                bestPick = { group: 'G2', cNum, score: sc };
-              }
+              if (!bestPick || sc > bestPick.score) bestPick = { group: 'G2', cNum, score: sc };
             }
           });
-
           if (!bestPick) break;
           const chosen = bestPick as { group: 'G1' | 'G2'; cNum: number; score: number };
           unusedLinePool.delete(chosen.cNum);
@@ -2081,129 +2283,200 @@ export const BrainAI = {
         chosenLineCqis = [...pickedG1, ...pickedG2];
       }
 
-      const lineSlots = chosenLineCqis.map((cNum) => getOrCreateSlot(cNum));
-
-      // Priority A0: Seed each empty CQI with 1 nearest whole workstation (<= 4) first
-      assignWholeWorkstations(
-        d.machines,
-        lineSlots,
-        (s) => (s.machines.length === 0 ? getPrimaryCoreCap(s.cqiNum) : 0),
-        true
-      );
-
-      // Priority A1: If remaining machines on this line fit in <= 4/slot, pack whole workstations up to 4
-      const remAfterSeed = d.machines.filter((m) => !assignedMachineIds.has(m.id || m.name)).length;
-      const freeUnder4 = lineSlots.reduce(
-        (sum, s) => sum + Math.max(0, getPrimaryCoreCap(s.cqiNum) - s.machines.length),
-        0
-      );
-      if (remAfterSeed <= freeUnder4 || allowedSlotsAt6 === 0) {
-        assignWholeWorkstations(d.machines, lineSlots, (s) => getPrimaryCoreCap(s.cqiNum), true);
-      }
-
-      // Priority A2: Expand whole-workstation packing on same-line CQIs up to 6 (or 8) ONLY if allowed by support capacity!
-      if (allowedSlotsAt6 > 0 && d.machines.some((m) => !assignedMachineIds.has(m.id || m.name))) {
-        assignWholeWorkstations(
-          d.machines,
-          lineSlots,
-          (s) => (s.cqiNum === 19 ? 2 : canSlotExpandTo6(s, Array.from(activeSlotsMap.values())) ? 6 : 4),
-          true
-        );
-      }
-
-      if (allowedSlotsAt8 > 0 && d.machines.some((m) => !assignedMachineIds.has(m.id || m.name))) {
-        assignWholeWorkstations(
-          d.machines,
-          lineSlots,
-          (s) =>
-            s.cqiNum === 19
-              ? 2
-              : canSlotExpandTo8(s, Array.from(activeSlotsMap.values()))
-              ? 8
-              : canSlotExpandTo6(s, Array.from(activeSlotsMap.values()))
-              ? 6
-              : 4,
-          true
-        );
-      }
-
-      // Priority B: Only if a workstation couldn't fit whole in 1 same-line CQI, pack remaining machines nearest-first with same-WS cohesion
-      if (d.machines.some((m) => !assignedMachineIds.has(m.id || m.name))) {
-        assignNearestPairs(d.machines, lineSlots, (s) => getPrimaryCoreCap(s.cqiNum), true);
-
-        if (allowedSlotsAt6 > 0 && d.machines.some((m) => !assignedMachineIds.has(m.id || m.name))) {
-          assignNearestPairs(
-            d.machines,
-            lineSlots,
-            (s) => (s.cqiNum === 19 ? 2 : canSlotExpandTo6(s, Array.from(activeSlotsMap.values())) ? 6 : 4),
-            true
-          );
-        }
-
-        if (allowedSlotsAt8 > 0 && d.machines.some((m) => !assignedMachineIds.has(m.id || m.name))) {
-          assignNearestPairs(
-            d.machines,
-            lineSlots,
-            (s) =>
-              s.cqiNum === 19
-                ? 2
-                : canSlotExpandTo8(s, Array.from(activeSlotsMap.values()))
-                ? 8
-                : canSlotExpandTo6(s, Array.from(activeSlotsMap.values()))
-                ? 6
-                : 4,
-            true
-          );
-        }
-      }
-
-      refineSameLineSwaps(lineSlots, (s) => {
-        if (s.cqiNum === 19) return 2;
-        if (canSlotExpandTo8(s, Array.from(activeSlotsMap.values()))) return 8;
-        if (canSlotExpandTo6(s, Array.from(activeSlotsMap.values()))) return 6;
-        return 4;
-      });
+      chosenLineCqis.forEach((cNum) => getOrCreateSlot(cNum));
     });
 
-    // 4. Open unused CQIs if machines STILL remain unassigned OR if extra Core MP quota can split multi-WS slots on SAME line
+    // 3B. CRITICAL: Pack ALL regular lines up to primary cap (4) FIRST so no single line steals global support budget!
+    regularLines.forEach((ln) => {
+      const d = lineData.get(ln)!;
+      const lineSlots = Array.from(activeSlotsMap.values()).filter((s) => s.line === ln);
+      if (lineSlots.length === 0 || d.machines.length === 0) return;
+      // Seed each empty CQI with 1 nearest whole WS first
+      assignWholeWorkstations(d.machines, lineSlots, 4, true, true);
+      // Pack remaining whole WS up to 4
+      assignWholeWorkstations(d.machines, lineSlots, 4, false, true);
+    });
+
+    // Fill leftover same-line machines up to 4 (cohesive WS-first)
+    regularLines.forEach((ln) => {
+      const d = lineData.get(ln)!;
+      const lineSlots = Array.from(activeSlotsMap.values()).filter((s) => s.line === ln);
+      if (lineSlots.length === 0 || d.machines.length === 0) return;
+      assignNearestPairs(d.machines, lineSlots, 4, true);
+    });
+
+    // 3C. GLOBAL Support-Expanded Same-Line Packing (<= 6, then <= 8):
+    // Compete ALL regular lines fairly by distance & WS cohesion (no LINE A -> B -> C starvation bias!)
+    const assignGlobalSameLineTier = (tier: 6 | 8) => {
+      const allRegularSlots = Array.from(activeSlotsMap.values()).filter((s) => s.cqiNum !== 19 && s.cqiNum !== 24);
+      // Pass 1: Whole workstations onto same-line slots with lowest score
+      let progressed = true;
+      while (progressed) {
+        progressed = false;
+        const allSlotsNow = Array.from(activeSlotsMap.values());
+        let bestUnit: { ws: string; machines: MachineNode[] } | null = null;
+        let bestSlot: PlanSlot | null = null;
+        let bestScore = Infinity;
+
+        for (const ln of regularLines) {
+          const lineMacs = runningMachines.filter((m) => !assignedMachineIds.has(mKey(m)) && getMLine(m) === ln);
+          if (lineMacs.length === 0) continue;
+          const lineSlots = allRegularSlots.filter((s) => s.line === ln);
+          if (lineSlots.length === 0) continue;
+
+          const units = buildWorkstationUnits(lineMacs);
+          for (const u of units) {
+            const uCentroid = getCentroid(u.machines);
+            for (const s of lineSlots) {
+              if (!canSlotAcceptCount(s, u.machines.length, tier, allSlotsNow)) continue;
+              const tempMacs = [...s.machines];
+              let ok = true;
+              for (const m of u.machines) {
+                if (!isCompatibleWithMachines(m, tempMacs, s.cqiNum)) {
+                  ok = false;
+                  break;
+                }
+                tempMacs.push(m);
+              }
+              if (!ok) continue;
+
+              let sumDist = 0;
+              let sumBonus = 0;
+              for (const m of u.machines) {
+                const d = distMC(m, s.cqiNum);
+                sumDist += d + d * d * 0.035;
+                sumBonus += getLocalLearnedBonus(m, s.cqiNum, true);
+              }
+              const avgDist = sumDist / u.machines.length;
+              const avgBonus = sumBonus / u.machines.length;
+              const alreadyHasWs = s.machines.some((em) => getMWs(em) === u.ws);
+              const wsCohesion = alreadyHasWs ? 5.0 : 0;
+
+              let neighborPen = 0;
+              if (s.machines.length > 0 && !alreadyHasWs) {
+                const sCent = getCentroid(s.machines);
+                let minGap = 99;
+                for (const em of s.machines) {
+                  const ew = getMWs(em);
+                  if (ew) {
+                    const g = getWsOrderGap(u.ws, ew);
+                    if (g < minGap) minGap = g;
+                  }
+                }
+                neighborPen =
+                  distPts(uCentroid, sCent) * 1.45 +
+                  (minGap < 99 ? Math.max(0, minGap - 1) * 2.5 : 0);
+              }
+
+              const sc = avgDist + neighborPen - avgBonus - wsCohesion - u.machines.length * 0.4 + s.machines.length * 0.08;
+              if (sc < bestScore) {
+                bestScore = sc;
+                bestUnit = u;
+                bestSlot = s;
+              }
+            }
+          }
+        }
+
+        if (bestUnit && bestSlot) {
+          for (const m of bestUnit.machines) assignMachineToSlot(m, bestSlot);
+          progressed = true;
+        }
+      }
+
+      // Pass 2: Remaining single same-line machines globally competing by distance & same-WS cohesion
+      progressed = true;
+      while (progressed) {
+        progressed = false;
+        const allSlotsNow = Array.from(activeSlotsMap.values());
+        let bestMachine: MachineNode | null = null;
+        let bestSlot: PlanSlot | null = null;
+        let bestScore = Infinity;
+
+        for (const m of runningMachines) {
+          if (assignedMachineIds.has(mKey(m))) continue;
+          const mLine = getMLine(m);
+          if (mLine === 'LINE OT' || mLine === 'LINE WW') continue;
+          const mWs = getMWs(m);
+          for (const s of allRegularSlots) {
+            if (s.line !== mLine) continue;
+            if (!canSlotAcceptCount(s, 1, tier, allSlotsNow)) continue;
+            if (!isCompatibleWithMachines(m, s.machines, s.cqiNum)) continue;
+
+            const d = distMC(m, s.cqiNum);
+            const effD = d + d * d * 0.035;
+            const bonus = getLocalLearnedBonus(m, s.cqiNum, true);
+            const sameWs = mWs && s.machines.some((em) => getMWs(em) === mWs) ? 5.2 : 0;
+            let neighborPen = 0;
+            if (s.machines.length > 0 && sameWs === 0 && mWs) {
+              const sCent = getCentroid(s.machines);
+              let minGap = 99;
+              for (const em of s.machines) {
+                const ew = getMWs(em);
+                if (ew) {
+                  const g = getWsOrderGap(mWs, ew);
+                  if (g < minGap) minGap = g;
+                }
+              }
+              neighborPen =
+                distPts(getMCoords(m), sCent) * 0.95 +
+                (minGap < 99 ? Math.max(0, minGap - 1) * 1.9 : 0);
+            }
+            const sc = effD + neighborPen - bonus - sameWs + s.machines.length * 0.08;
+            if (sc < bestScore) {
+              bestScore = sc;
+              bestMachine = m;
+              bestSlot = s;
+            }
+          }
+        }
+
+        if (bestMachine && bestSlot) {
+          assignMachineToSlot(bestMachine, bestSlot);
+          progressed = true;
+        }
+      }
+    };
+
+    if (allowedSlotsAt6 > 0) assignGlobalSameLineTier(6);
+    if (allowedSlotsAt8 > 0) assignGlobalSameLineTier(8);
+
+    // 4. Open unused CQIs if machines STILL remain unassigned OR extra Core quota can split heavy/multi-WS slots
     if (activeSlotsMap.size < targetCqiCount) {
       const unused = Array.from(readyCqiMap.keys()).filter((n) => !activeSlotsMap.has(n));
       while (activeSlotsMap.size < targetCqiCount && unused.length > 0) {
-        const unassignedNow = runningMachines.filter((m) => !assignedMachineIds.has(m.id || m.name));
+        const unassignedNow = runningMachines.filter((m) => !assignedMachineIds.has(mKey(m)));
         if (unassignedNow.length > 0) {
-          // Pick (unused CQI, compatible unassigned workstation/machine) pair with minimal distance (same line preferred; CQI 19/24 blocked by canAddMachineToSlotCluster)
           let bestIdx = -1;
           let bestScore = Infinity;
           unused.forEach((cNum, idx) => {
             if (cNum === 19 || cNum === 24) return;
-            const tempSlot = createSlot(cNum);
-            const cLine = rule.getCqiPrimaryLine(readyCqiMap.get(cNum));
-            unassignedNow.forEach((m) => {
-              if (!rule.canAddMachineToSlotCluster(m, tempSlot)) return;
-              const sameLinePen = getMachineLineKey(m) === cLine ? 0 : 12;
-              const sc = geo.getDistance(m, tempSlot) + sameLinePen;
+            const cLine = getCLine(cNum);
+            for (const m of unassignedNow) {
+              if (!isCompatibleWithMachines(m, [], cNum)) continue;
+              const sameLinePen = getMLine(m) === cLine ? 0 : 12;
+              const sc = distMC(m, cNum) + sameLinePen;
               if (sc < bestScore) {
                 bestScore = sc;
                 bestIdx = idx;
               }
-            });
+            }
           });
           if (bestIdx < 0) break;
           const nextNum = unused.splice(bestIdx, 1)[0];
           const slot = getOrCreateSlot(nextNum);
-          const slotMaxCap =
-            nextNum === 19
-              ? 2
-              : canSlotExpandTo6(slot, Array.from(activeSlotsMap.values()))
-              ? 6
-              : 4;
-          assignWholeWorkstations(unassignedNow, [slot], () => slotMaxCap, false);
-          const stillUnassigned = unassignedNow
-            .filter((m) => !assignedMachineIds.has(m.id || m.name) && rule.canAddMachineToSlotCluster(m, slot))
-            .sort((a, b) => geo.getDistance(a, slot) - geo.getDistance(b, slot));
-          stillUnassigned.slice(0, Math.max(0, slotMaxCap - slot.machines.length)).forEach((m) => assignMachineToSlot(m, slot));
+          assignWholeWorkstations(unassignedNow, [slot], 4, false, false);
+          assignNearestPairs(unassignedNow, [slot], 4, false);
+          if (allowedSlotsAt6 > 0 && unassignedNow.some((m) => !assignedMachineIds.has(mKey(m)))) {
+            assignWholeWorkstations(unassignedNow, [slot], 6, false, false);
+            assignNearestPairs(unassignedNow, [slot], 6, false);
+          }
+          if (allowedSlotsAt8 > 0 && unassignedNow.some((m) => !assignedMachineIds.has(mKey(m)))) {
+            assignWholeWorkstations(unassignedNow, [slot], 8, false, false);
+            assignNearestPairs(unassignedNow, [slot], 8, false);
+          }
         } else {
-          // Extra Core quota: ONLY split multi-WS slots onto a SAME-LINE compatible unused CQI (never move same-line machines to another line, never use CQI 19/24)
+          // Extra Core quota: split multi-WS or overloaded slots onto same-line unused CQIs
           let bestSplit: {
             sourceSlot: PlanSlot;
             unusedIdx: number;
@@ -2216,39 +2489,34 @@ export const BrainAI = {
             (s) => s.cqiNum !== 19 && s.cqiNum !== 24 && s.machines.length > 2
           );
 
-          splittableSlots.forEach((s) => {
-            const sLine = s.line || rule.getCqiPrimaryLine(s);
+          for (const s of splittableSlots) {
             const wsGroups = new Map<string, MachineNode[]>();
-            s.machines.forEach((m) => {
-              const ws = rule.getWorkstationKey(m) || (m.id || m.name);
+            for (const m of s.machines) {
+              const ws = getMWs(m) || mKey(m);
               if (!wsGroups.has(ws)) wsGroups.set(ws, []);
               wsGroups.get(ws)!.push(m);
-            });
+            }
+            if (wsGroups.size <= 1 && s.machines.length <= 4) continue;
 
-            if (wsGroups.size <= 1 && s.machines.length <= 4) return;
-
-            unused.forEach((cNum, uIdx) => {
-              if (cNum === 19 || cNum === 24) return;
-              const tempSlot = createSlot(cNum);
-              const cLine = rule.getCqiPrimaryLine(readyCqiMap.get(cNum));
-              // Strictly keep extra Core splits on the SAME line!
-              if (sLine !== cLine) return;
+            for (let uIdx = 0; uIdx < unused.length; uIdx++) {
+              const cNum = unused[uIdx];
+              if (cNum === 19 || cNum === 24) continue;
+              if (s.line !== getCLine(cNum)) continue;
 
               let movedCandidate: MachineNode[] = [];
               if (wsGroups.size >= 2) {
                 const rankedWs = Array.from(wsGroups.entries())
-                  .map(([ws, macs]) => {
-                    const allCompat = macs.every((m) => rule.canAddMachineToSlotCluster(m, tempSlot));
-                    const avgDist =
-                      macs.reduce((sum, m) => sum + geo.getDistance(m, tempSlot), 0) / macs.length;
-                    return { ws, macs, allCompat, avgDist };
-                  })
+                  .map(([ws, macs]) => ({
+                    ws,
+                    macs,
+                    allCompat: isBundleCompatibleWithCqi(macs, cNum),
+                    avgDist: macs.reduce((sum, m) => sum + distMC(m, cNum), 0) / macs.length,
+                  }))
                   .filter((w) => w.allCompat)
                   .sort((a, b) => a.avgDist - b.avgDist);
 
                 const maxMoveTarget = Math.max(1, Math.floor(s.machines.length / 2));
-                for (let idxW = 0; idxW < rankedWs.length; idxW++) {
-                  const candidateWs = rankedWs[idxW];
+                for (const candidateWs of rankedWs) {
                   if (s.machines.length - (movedCandidate.length + candidateWs.macs.length) < 1) continue;
                   if (movedCandidate.length === 0 || movedCandidate.length + candidateWs.macs.length <= maxMoveTarget + 1) {
                     movedCandidate = movedCandidate.concat(candidateWs.macs);
@@ -2258,124 +2526,524 @@ export const BrainAI = {
               } else {
                 const splitCount = Math.floor(s.machines.length / 2);
                 movedCandidate = [...s.machines]
-                  .filter((m) => rule.canAddMachineToSlotCluster(m, tempSlot))
-                  .sort((a, b) => geo.getDistance(a, tempSlot) - geo.getDistance(b, tempSlot))
+                  .filter((m) => isCompatibleWithMachines(m, [], cNum))
+                  .sort((a, b) => distMC(a, cNum) - distMC(b, cNum))
                   .slice(0, splitCount);
               }
 
-              if (movedCandidate.length === 0) return;
-              const avgDist =
-                movedCandidate.reduce((sum, m) => sum + geo.getDistance(m, tempSlot), 0) / movedCandidate.length;
+              if (movedCandidate.length === 0) continue;
+              const avgDist = movedCandidate.reduce((sum, m) => sum + distMC(m, cNum), 0) / movedCandidate.length;
               const wholeWsBonus = wsGroups.size >= 2 ? -25 : 0;
               const heavyPriority = s.machines.length > 4 ? -30 : 0;
               const sc = wholeWsBonus + heavyPriority + avgDist - s.machines.length * 0.5;
               if (!bestSplit || sc < bestSplit.score) {
                 bestSplit = { sourceSlot: s, unusedIdx: uIdx, cNum, score: sc, movedMachines: movedCandidate };
               }
-            });
-          });
+            }
+          }
 
           if (!bestSplit) break;
-          const chosenSplit = bestSplit as {
-            sourceSlot: PlanSlot;
-            unusedIdx: number;
-            cNum: number;
-            score: number;
-            movedMachines: MachineNode[];
-          };
-          unused.splice(chosenSplit.unusedIdx, 1);
-          const newSlot = getOrCreateSlot(chosenSplit.cNum);
-          const movedSet = new Set(chosenSplit.movedMachines);
-          chosenSplit.sourceSlot.machines = chosenSplit.sourceSlot.machines.filter((m) => !movedSet.has(m));
-          chosenSplit.movedMachines.forEach((m) => {
-            newSlot.machines.push(m);
-            const ws = rule.getWorkstationKey(m);
-            if (ws && !newSlot.workstations.includes(ws)) newSlot.workstations.push(ws);
-          });
-          chosenSplit.sourceSlot.workstations = Array.from(
-            new Set(chosenSplit.sourceSlot.machines.map((m) => rule.getWorkstationKey(m)).filter(Boolean))
-          );
+          unused.splice(bestSplit.unusedIdx, 1);
+          const newSlot = getOrCreateSlot(bestSplit.cNum);
+          const movedSet = new Set(bestSplit.movedMachines);
+          bestSplit.sourceSlot.machines = bestSplit.sourceSlot.machines.filter((m) => !movedSet.has(m));
+          newSlot.machines.push(...bestSplit.movedMachines);
+          refreshWorkstations(bestSplit.sourceSlot);
+          refreshWorkstations(newSlot);
         }
       }
     }
 
-    // 5. Any remaining cross-line overflow: try whole workstations first, then nearest single-machine pairs
+    // 5. Cross-line overflow: whole WS first, then nearest cohesive pairs across tiers 4 -> 6 -> 8
     const allActiveSlots = Array.from(activeSlotsMap.values());
-    const remainingPool = runningMachines.filter((m) => !assignedMachineIds.has(m.id || m.name));
+    const remainingPool = runningMachines.filter((m) => !assignedMachineIds.has(mKey(m)));
     if (remainingPool.length > 0) {
-      assignWholeWorkstations(remainingPool, allActiveSlots, (s) => getPrimaryCoreCap(s.cqiNum), false);
-      if (allowedSlotsAt6 > 0) {
-        assignWholeWorkstations(
-          remainingPool,
-          allActiveSlots,
-          (s) => (s.cqiNum === 19 ? 2 : canSlotExpandTo6(s, allActiveSlots) ? 6 : 4),
-          false
-        );
+      assignWholeWorkstations(remainingPool, allActiveSlots, 4, false, false);
+      assignNearestPairs(remainingPool, allActiveSlots, 4, false);
+      if (allowedSlotsAt6 > 0 && remainingPool.some((m) => !assignedMachineIds.has(mKey(m)))) {
+        assignWholeWorkstations(remainingPool, allActiveSlots, 6, false, false);
+        assignNearestPairs(remainingPool, allActiveSlots, 6, false);
       }
-      if (allowedSlotsAt8 > 0) {
-        assignWholeWorkstations(
-          remainingPool,
-          allActiveSlots,
-          (s) =>
-            s.cqiNum === 19
-              ? 2
-              : canSlotExpandTo8(s, allActiveSlots)
-              ? 8
-              : canSlotExpandTo6(s, allActiveSlots)
-              ? 6
-              : 4,
-          false
-        );
-      }
-      assignNearestPairs(remainingPool, allActiveSlots, (s) => getPrimaryCoreCap(s.cqiNum), false);
-      if (allowedSlotsAt6 > 0 && remainingPool.some((m) => !assignedMachineIds.has(m.id || m.name))) {
-        assignNearestPairs(
-          remainingPool,
-          allActiveSlots,
-          (s) => (s.cqiNum === 19 ? 2 : canSlotExpandTo6(s, allActiveSlots) ? 6 : 4),
-          false
-        );
-      }
-      if (allowedSlotsAt8 > 0 && remainingPool.some((m) => !assignedMachineIds.has(m.id || m.name))) {
-        assignNearestPairs(
-          remainingPool,
-          allActiveSlots,
-          (s) =>
-            s.cqiNum === 19
-              ? 2
-              : canSlotExpandTo8(s, allActiveSlots)
-              ? 8
-              : canSlotExpandTo6(s, allActiveSlots)
-              ? 6
-              : 4,
-          false
-        );
+      if (allowedSlotsAt8 > 0 && remainingPool.some((m) => !assignedMachineIds.has(mKey(m)))) {
+        assignWholeWorkstations(remainingPool, allActiveSlots, 8, false, false);
+        assignNearestPairs(remainingPool, allActiveSlots, 8, false);
       }
     }
 
-    // Safety hard-cap according to real manpower capacity limits:
-    // Sort regular slots descending by machine count to grant the 8-cap and 6-cap allowances to the heaviest slots
+    // 6. SMART UNASSIGNED RECOVERY (1-hop ejection chain for tricky G1/G2 bottlenecks!)
+    const tryEjectionChainRecovery = () => {
+      const regularSlots = Array.from(activeSlotsMap.values()).filter((s) => s.cqiNum !== 19 && s.cqiNum !== 24);
+      let recovered = true;
+      let guard = 0;
+      while (recovered && guard < 25) {
+        recovered = false;
+        guard++;
+        const unassigned = runningMachines.filter((m) => !assignedMachineIds.has(mKey(m)));
+        if (unassigned.length === 0) break;
+
+        // First try direct insert into any open compatible slot
+        for (const m of unassigned) {
+          let bestSlot: PlanSlot | null = null;
+          let bestDist = Infinity;
+          for (const s of regularSlots) {
+            if (!canSlotAcceptCount(s, 1, 8, Array.from(activeSlotsMap.values()))) continue;
+            if (!isCompatibleWithMachines(m, s.machines, s.cqiNum)) continue;
+            const d = distMC(m, s.cqiNum) + (getMLine(m) !== s.line ? 8 : 0);
+            if (d < bestDist) {
+              bestDist = d;
+              bestSlot = s;
+            }
+          }
+          if (bestSlot) {
+            assignMachineToSlot(m, bestSlot);
+            refreshWorkstations(bestSlot);
+            recovered = true;
+            break;
+          }
+        }
+        if (recovered) continue;
+
+        // 1-hop ejection: move a compatible machine X from full slot A to open slot B, then put unassigned M into A!
+        const allSlotsList = Array.from(activeSlotsMap.values());
+        for (const m of unassigned) {
+          let done = false;
+          for (const slotA of regularSlots) {
+            if (slotA.machines.length === 0) continue;
+            for (let idx = slotA.machines.length - 1; idx >= 0; idx--) {
+              const x = slotA.machines[idx];
+              const aRest = slotA.machines.filter((_, i) => i !== idx);
+              if (!isCompatibleWithMachines(m, aRest, slotA.cqiNum)) continue;
+
+              let bestB: PlanSlot | null = null;
+              let bestBDist = Infinity;
+              for (const slotB of regularSlots) {
+                if (slotB === slotA) continue;
+                if (!canSlotAcceptCount(slotB, 1, 8, allSlotsList)) continue;
+                if (!isCompatibleWithMachines(x, slotB.machines, slotB.cqiNum)) continue;
+                const d = distMC(x, slotB.cqiNum) + (getMLine(x) !== slotB.line ? 8 : 0);
+                if (d < bestBDist) {
+                  bestBDist = d;
+                  bestB = slotB;
+                }
+              }
+              if (bestB) {
+                slotA.machines.splice(idx, 1, m);
+                bestB.machines.push(x);
+                assignedMachineIds.add(mKey(m));
+                refreshWorkstations(slotA);
+                refreshWorkstations(bestB);
+                recovered = true;
+                done = true;
+                break;
+              }
+            }
+            if (done) break;
+          }
+          if (done) break;
+        }
+      }
+    };
+    tryEjectionChainRecovery();
+
+    // 7. GLOBAL MULTI-PASS DETERMINISTIC OPTIMIZER (runs after ALL allocation & recovery passes!)
+    const slotObjective = (s: PlanSlot): number => {
+      const macs = s.machines;
+      if (macs.length === 0) return 0;
+      let distSum = 0;
+      let learnedBonus = 0;
+      let crossPen = 0;
+      const wsSet = new Set<string>();
+      for (const m of macs) {
+        const d = distMC(m, s.cqiNum);
+        // Mild quadratic penalty cuts extreme walking outliers (like maxDist=20 -> closer tables!)
+        distSum += d + d * d * 0.04;
+        learnedBonus += getLocalLearnedBonus(m, s.cqiNum, true);
+        if (getMLine(m) !== s.line) crossPen += 9.5;
+        const ws = getMWs(m);
+        if (ws) wsSet.add(ws);
+      }
+
+      let wsSpanPen = 0;
+      if (wsSet.size >= 2) {
+        const orders = Array.from(wsSet)
+          .map((w) => LINE_WS_ORDER_MAP[w])
+          .filter((o) => o !== undefined);
+        if (orders.length >= 2) {
+          const span = Math.max(...orders) - Math.min(...orders);
+          wsSpanPen += Math.max(0, span - (wsSet.size - 1)) * 4.2;
+        }
+        const cent = getCentroid(macs);
+        let spread = 0;
+        for (const m of macs) spread += distPts(getMCoords(m), cent);
+        wsSpanPen += spread * 0.75;
+      }
+
+      return distSum + crossPen + wsSpanPen - learnedBonus;
+    };
+
+    const sharedWsPenalty = (s1: PlanSlot, s2: PlanSlot): number => {
+      const ws1 = new Set<string>();
+      for (const m of s1.machines) {
+        const w = getMWs(m);
+        if (w) ws1.add(w);
+      }
+      let shared = 0;
+      const seen = new Set<string>();
+      for (const m of s2.machines) {
+        const w = getMWs(m);
+        if (w && ws1.has(w) && !seen.has(w)) {
+          seen.add(w);
+          shared++;
+        }
+      }
+      // Strong penalty keeps whole workstations intact inside a single CQI whenever physically possible
+      return shared * 18.0;
+    };
+
+    const loadBalancePenalty = (lenA: number, lenB: number): number => {
+      const diff = Math.abs(lenA - lenB);
+      return diff <= 1 ? 0 : (diff - 1) * 1.4;
+    };
+
+    const regularActiveSlots = () =>
+      Array.from(activeSlotsMap.values()).filter((s) => s.cqiNum !== 19 && s.cqiNum !== 24 && s.machines.length > 0);
+
+    const runSlotTableSwapsAndRelocations = () => {
+      // Whole-Slot CQI Table Swap (eliminates crossovers like CQI 3<->4, CQI 12<->20, CQI 14<->21!)
+      let improved = true;
+      let guard = 0;
+      while (improved && guard < 15) {
+        improved = false;
+        guard++;
+        const slots = regularActiveSlots();
+        for (let i = 0; i < slots.length; i++) {
+          for (let j = i + 1; j < slots.length; j++) {
+            const s1 = slots[i];
+            const s2 = slots[j];
+            if (!isBundleCompatibleWithCqi(s2.machines, s1.cqiNum)) continue;
+            if (!isBundleCompatibleWithCqi(s1.machines, s2.cqiNum)) continue;
+
+            const curScore = slotObjective(s1) + slotObjective(s2);
+            const tmp1 = s1.machines;
+            const tmp2 = s2.machines;
+            s1.machines = tmp2;
+            s2.machines = tmp1;
+            const newScore = slotObjective(s1) + slotObjective(s2);
+
+            if (newScore + 0.15 < curScore) {
+              refreshWorkstations(s1);
+              refreshWorkstations(s2);
+              improved = true;
+            } else {
+              s1.machines = tmp1;
+              s2.machines = tmp2;
+            }
+          }
+        }
+      }
+
+      // Relocate an active regular slot onto a closer UNUSED same-line ready CQI
+      improved = true;
+      guard = 0;
+      while (improved && guard < 10) {
+        improved = false;
+        guard++;
+        const slots = regularActiveSlots();
+        const unusedReady = Array.from(readyCqiMap.keys()).filter(
+          (n) => n !== 19 && n !== 24 && !activeSlotsMap.has(n)
+        );
+        for (const s of slots) {
+          const curScore = slotObjective(s);
+          let bestCNum: number | null = null;
+          let bestNewScore = curScore;
+
+          for (const cNum of unusedReady) {
+            if (getCLine(cNum) !== s.line) continue;
+            if (!isBundleCompatibleWithCqi(s.machines, cNum)) continue;
+            const probe: PlanSlot = {
+              ...s,
+              cqiNum: cNum,
+              id: `CQI-${cNum}`,
+              name: readyCqiMap.get(cNum)?.name || `CQI ${cNum}`,
+              row: getCCoords(cNum).row,
+              col: getCCoords(cNum).col,
+              line: getCLine(cNum),
+            };
+            const newScore = slotObjective(probe);
+            if (newScore + 0.25 < bestNewScore) {
+              bestNewScore = newScore;
+              bestCNum = cNum;
+            }
+          }
+
+          if (bestCNum !== null) {
+            const oldNum = s.cqiNum;
+            const newSlot = createSlot(bestCNum);
+            newSlot.machines = s.machines;
+            refreshWorkstations(newSlot);
+            activeSlotsMap.delete(oldNum);
+            activeSlotsMap.set(bestCNum, newSlot);
+            improved = true;
+            break;
+          }
+        }
+      }
+    };
+
+    // Pass 7A: Initial table swaps & relocations
+    runSlotTableSwapsAndRelocations();
+
+    // Pass 7B: Whole-Workstation Relocate & Swap between active regular slots
+    {
+      let improved = true;
+      let guard = 0;
+      while (improved && guard < 20) {
+        improved = false;
+        guard++;
+        const slots = regularActiveSlots();
+
+        // 7B-1: Relocate whole WS from s1 -> s2
+        for (let i = 0; i < slots.length && !improved; i++) {
+          for (let j = 0; j < slots.length && !improved; j++) {
+            if (i === j) continue;
+            const s1 = slots[i];
+            const s2 = slots[j];
+            if (s1.machines.length <= 1) continue;
+
+            const wsKeys = Array.from(new Set(s1.machines.map((m) => getMWs(m)).filter(Boolean)));
+            for (const w of wsKeys) {
+              const wMacs = s1.machines.filter((m) => getMWs(m) === w);
+              const s1Rest = s1.machines.filter((m) => getMWs(m) !== w);
+              if (s1Rest.length === 0) continue;
+
+              const tempDest = [...s2.machines];
+              let ok = true;
+              for (const m of wMacs) {
+                if (!isCompatibleWithMachines(m, tempDest, s2.cqiNum)) {
+                  ok = false;
+                  break;
+                }
+                tempDest.push(m);
+              }
+              if (!ok) continue;
+
+              const curTotal =
+                slotObjective(s1) + slotObjective(s2) + sharedWsPenalty(s1, s2) + loadBalancePenalty(s1.machines.length, s2.machines.length);
+
+              const old1 = s1.machines;
+              const old2 = s2.machines;
+              s1.machines = s1Rest;
+              s2.machines = tempDest;
+              if (!isCapacityBudgetValid(Array.from(activeSlotsMap.values()))) {
+                s1.machines = old1;
+                s2.machines = old2;
+                continue;
+              }
+
+              const newTotal =
+                slotObjective(s1) + slotObjective(s2) + sharedWsPenalty(s1, s2) + loadBalancePenalty(s1.machines.length, s2.machines.length);
+              if (newTotal + 0.15 < curTotal) {
+                refreshWorkstations(s1);
+                refreshWorkstations(s2);
+                improved = true;
+                break;
+              } else {
+                s1.machines = old1;
+                s2.machines = old2;
+              }
+            }
+          }
+        }
+
+        // 7B-2: Swap whole WS between s1 <-> s2
+        for (let i = 0; i < slots.length && !improved; i++) {
+          for (let j = i + 1; j < slots.length && !improved; j++) {
+            const s1 = slots[i];
+            const s2 = slots[j];
+            const ws1Keys = Array.from(new Set(s1.machines.map((m) => getMWs(m)).filter(Boolean)));
+            const ws2Keys = Array.from(new Set(s2.machines.map((m) => getMWs(m)).filter(Boolean)));
+
+            for (const w1 of ws1Keys) {
+              const w1Macs = s1.machines.filter((m) => getMWs(m) === w1);
+              const s1Rest = s1.machines.filter((m) => getMWs(m) !== w1);
+              for (const w2 of ws2Keys) {
+                if (w1 === w2) continue;
+                const w2Macs = s2.machines.filter((m) => getMWs(m) === w2);
+                const s2Rest = s2.machines.filter((m) => getMWs(m) !== w2);
+
+                const newS1Macs = [...s1Rest, ...w2Macs];
+                const newS2Macs = [...s2Rest, ...w1Macs];
+                if (!isBundleCompatibleWithCqi(newS1Macs, s1.cqiNum) || !isBundleCompatibleWithCqi(newS2Macs, s2.cqiNum)) {
+                  continue;
+                }
+
+                const curTotal =
+                  slotObjective(s1) + slotObjective(s2) + sharedWsPenalty(s1, s2) + loadBalancePenalty(s1.machines.length, s2.machines.length);
+                const old1 = s1.machines;
+                const old2 = s2.machines;
+                s1.machines = newS1Macs;
+                s2.machines = newS2Macs;
+                if (!isCapacityBudgetValid(Array.from(activeSlotsMap.values()))) {
+                  s1.machines = old1;
+                  s2.machines = old2;
+                  continue;
+                }
+                const newTotal =
+                  slotObjective(s1) + slotObjective(s2) + sharedWsPenalty(s1, s2) + loadBalancePenalty(s1.machines.length, s2.machines.length);
+                if (newTotal + 0.15 < curTotal) {
+                  refreshWorkstations(s1);
+                  refreshWorkstations(s2);
+                  improved = true;
+                  break;
+                } else {
+                  s1.machines = old1;
+                  s2.machines = old2;
+                }
+              }
+              if (improved) break;
+            }
+          }
+        }
+      }
+    }
+
+    // Pass 7C: Single-Machine Relocate & 2-Opt Swap (properly updates curScore, protects whole WS cohesion)
+    {
+      let improved = true;
+      let guard = 0;
+      while (improved && guard < 20) {
+        improved = false;
+        guard++;
+        const slots = regularActiveSlots();
+
+        // 7C-1: Single-machine relocate
+        for (let i = 0; i < slots.length && !improved; i++) {
+          for (let j = 0; j < slots.length && !improved; j++) {
+            if (i === j) continue;
+            const s1 = slots[i];
+            const s2 = slots[j];
+            if (s1.machines.length <= 1) continue;
+
+            for (let a = 0; a < s1.machines.length; a++) {
+              const m = s1.machines[a];
+              if (!isCompatibleWithMachines(m, s2.machines, s2.cqiNum)) continue;
+
+              const curTotal =
+                slotObjective(s1) + slotObjective(s2) + sharedWsPenalty(s1, s2) + loadBalancePenalty(s1.machines.length, s2.machines.length);
+              const old1 = s1.machines;
+              const old2 = s2.machines;
+              s1.machines = old1.filter((_, idx) => idx !== a);
+              s2.machines = [...old2, m];
+
+              if (!isCapacityBudgetValid(Array.from(activeSlotsMap.values()))) {
+                s1.machines = old1;
+                s2.machines = old2;
+                continue;
+              }
+              const newTotal =
+                slotObjective(s1) + slotObjective(s2) + sharedWsPenalty(s1, s2) + loadBalancePenalty(s1.machines.length, s2.machines.length);
+              if (newTotal + 0.1 < curTotal) {
+                refreshWorkstations(s1);
+                refreshWorkstations(s2);
+                improved = true;
+                break;
+              } else {
+                s1.machines = old1;
+                s2.machines = old2;
+              }
+            }
+          }
+        }
+
+        // 7C-2: Single-machine 2-opt swap (with proper curScore update!)
+        for (let i = 0; i < slots.length; i++) {
+          for (let j = i + 1; j < slots.length; j++) {
+            const s1 = slots[i];
+            const s2 = slots[j];
+            let curScore = slotObjective(s1) + slotObjective(s2) + sharedWsPenalty(s1, s2);
+
+            for (let a = 0; a < s1.machines.length; a++) {
+              for (let b = 0; b < s2.machines.length; b++) {
+                const m1 = s1.machines[a];
+                const m2 = s2.machines[b];
+                const s1Rest = s1.machines.filter((_, idx) => idx !== a);
+                const s2Rest = s2.machines.filter((_, idx) => idx !== b);
+                if (
+                  !isCompatibleWithMachines(m2, s1Rest, s1.cqiNum) ||
+                  !isCompatibleWithMachines(m1, s2Rest, s2.cqiNum)
+                ) {
+                  continue;
+                }
+
+                const old1 = s1.machines;
+                const old2 = s2.machines;
+                s1.machines = [...s1Rest, m2];
+                s2.machines = [...s2Rest, m1];
+                const newScore = slotObjective(s1) + slotObjective(s2) + sharedWsPenalty(s1, s2);
+                if (newScore + 0.1 < curScore) {
+                  curScore = newScore;
+                  refreshWorkstations(s1);
+                  refreshWorkstations(s2);
+                  improved = true;
+                } else {
+                  s1.machines = old1;
+                  s2.machines = old2;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Pass 7D: Final table swap & relocation pass after WS/machine refinements settle
+    runSlotTableSwapsAndRelocations();
+
+    // 8. SMART Safety Hard-Cap: eject the FARTHEST / least-cohesive machines first & try re-inserting before unassigning
     const regularSlotsSorted = Array.from(activeSlotsMap.values())
-      .filter((s) => s.cqiNum !== 19)
+      .filter((s) => s.cqiNum !== 19 && s.cqiNum !== 24)
       .sort((a, b) => b.machines.length - a.machines.length);
 
+    const ejectedPool: MachineNode[] = [];
     regularSlotsSorted.forEach((s, idx) => {
       const cap = idx < allowedSlotsAt8 ? 8 : idx < allowedSlotsAt6 ? 6 : 4;
       if (s.machines.length > cap) {
-        const overflow = s.machines.splice(cap);
-        overflow.forEach((m) => assignedMachineIds.delete(m.id || m.name));
-        s.workstations = Array.from(new Set(s.machines.map((m) => rule.getWorkstationKey(m)).filter(Boolean)));
+        const wsCounts = new Map<string, number>();
+        for (const m of s.machines) {
+          const w = getMWs(m);
+          if (w) wsCounts.set(w, (wsCounts.get(w) || 0) + 1);
+        }
+        // Keep cohesive & closest machines; eject farthest / singleton WS machines first
+        const ranked = [...s.machines].sort((a, b) => {
+          const scoreA = distMC(a, s.cqiNum) + (getMLine(a) !== s.line ? 10 : 0) - ((wsCounts.get(getMWs(a)) || 0) > 1 ? 1.5 : 0);
+          const scoreB = distMC(b, s.cqiNum) + (getMLine(b) !== s.line ? 10 : 0) - ((wsCounts.get(getMWs(b)) || 0) > 1 ? 1.5 : 0);
+          return scoreA - scoreB;
+        });
+        s.machines = ranked.slice(0, cap);
+        const overflow = ranked.slice(cap);
+        overflow.forEach((m) => {
+          assignedMachineIds.delete(mKey(m));
+          ejectedPool.push(m);
+        });
+        refreshWorkstations(s);
       }
     });
 
     const s19 = activeSlotsMap.get(19);
     if (s19 && s19.machines.length > 2) {
       const overflow = s19.machines.splice(2);
-      overflow.forEach((m) => assignedMachineIds.delete(m.id || m.name));
-      s19.workstations = Array.from(new Set(s19.machines.map((m) => rule.getWorkstationKey(m)).filter(Boolean)));
+      overflow.forEach((m) => {
+        assignedMachineIds.delete(mKey(m));
+        ejectedPool.push(m);
+      });
+      refreshWorkstations(s19);
     }
 
-    const unassignedMachines = runningMachines.filter((m) => !assignedMachineIds.has(m.id || m.name));
+    if (ejectedPool.length > 0) {
+      tryEjectionChainRecovery();
+    }
+
+    const unassignedMachines = runningMachines.filter((m) => !assignedMachineIds.has(mKey(m)));
     const activePlan = Array.from(activeSlotsMap.values()).filter((s) => {
       if (s.machines.length > 0) return true;
       if (s.cqiNum === 19 && otNum > 0) return true;
@@ -2384,12 +3052,10 @@ export const BrainAI = {
     });
 
     rule.assignManpower(activePlan, config);
-    activePlan.forEach((s) => {
-      s.workstations.sort((a, b) => (lineOrderMap[a] ?? 99) - (lineOrderMap[b] ?? 99));
-    });
+    activePlan.forEach((s) => refreshWorkstations(s));
     activePlan.sort((a, b) => {
-      const pA = lineSortPriority[a.line] || 9;
-      const pB = lineSortPriority[b.line] || 9;
+      const pA = LINE_SORT_PRIORITY[a.line] || 9;
+      const pB = LINE_SORT_PRIORITY[b.line] || 9;
       return pA !== pB ? pA - pB : a.cqiNum - b.cqiNum;
     });
 
