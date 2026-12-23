@@ -9,6 +9,7 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       injectRegister: 'auto',
+      useCredentials: true,
       includeAssets: [
         'favicon.ico',
         'favicon.svg',
@@ -94,6 +95,7 @@ export default defineConfig({
       devOptions: {
         enabled: true,
         type: 'classic',
+        navigateFallbackAllowlist: [/^\/($|\?)/, /^\/index\.html/],
       },
     }),
   ],

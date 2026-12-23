@@ -17,6 +17,17 @@ async function startServer() {
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    // Ensure manifest and dev service worker never serve stale cache or miss SW scope header
+    app.use((req: Request, res: Response, next) => {
+      if (req.path === '/manifest.webmanifest' || req.path === '/pwa/manifest.json') {
+        res.setHeader('Content-Type', 'application/manifest+json');
+        res.setHeader('Cache-Control', 'no-cache');
+      } else if (req.path === '/dev-sw.js' || req.path === '/sw.js') {
+        res.setHeader('Service-Worker-Allowed', '/');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      }
+      next();
+    });
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
@@ -53,6 +64,7 @@ async function startServer() {
             filePath.endsWith(`${path.sep}registerSW.js`)
           ) {
             res.setHeader('Content-Type', 'text/javascript');
+            res.setHeader('Service-Worker-Allowed', '/');
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
           }
         },
