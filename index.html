@@ -2,7 +2,7 @@
 <html lang="id">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>PLAN LIQUID 3</title>
     <meta name="description" content="AI Assisted CQI Machine Planning and Shift Allocation System" />
     <meta property="og:title" content="PLAN LIQUID 3" />
@@ -12,7 +12,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="PLAN LIQUID" />
-    <link rel="apple-touch-icon" href="/pwa/icons/apple-touch-icon.png" />
+    <link rel="apple-touch-icon" href="./pwa/icons/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <link rel="icon" type="image/x-icon" href="./favicon.ico" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -24,7 +24,10 @@
     <script>
       (function () {
         try {
-          var saved = localStorage.getItem('mapliquid_theme') || localStorage.getItem('theme');
+          var saved =
+            localStorage.getItem('planliquid_theme') ||
+            localStorage.getItem('mapliquid_theme') ||
+            localStorage.getItem('theme');
           if (!saved && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
             saved = 'dark';
           }
@@ -48,8 +51,11 @@
             var target = ev && ev.target;
             if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
               var url = target.src || target.href || '';
+              if (url.indexOf('/@vite/client') !== -1 || url.indexOf('/@vite-plugin-pwa/') !== -1) {
+                return;
+              }
               if (url.indexOf('/src/main.tsx') !== -1) {
-                recordError('GitHub Pages masih membuka kode sumber mentah (src/main.tsx), bukan hasil build. Di GitHub repo buka Settings -> Pages -> Source, pilih "GitHub Actions".');
+                recordError('Halaman masih membuka kode sumber mentah (src/main.tsx), bukan hasil build produksi.');
               } else if (url) {
                 recordError('Gagal memuat aset aplikasi: ' + url);
               }
@@ -76,15 +82,23 @@
           title.style.cssText = 'margin:0 0 8px;font-size:18px;font-weight:800;';
           title.textContent = 'PLAN LIQUID 3 gagal dimuat';
           var desc = document.createElement('p');
-          desc.style.cssText = 'margin:0 0 12px;font-size:13.5px;line-height:1.5;color:#475569;';
+          desc.style.cssText = 'margin:0 0 16px;font-size:13.5px;line-height:1.5;color:#475569;';
           desc.textContent = bootErrors.length
             ? bootErrors[0]
-            : 'Skrip aplikasi tidak termuat. Pastikan repositori di GitHub menggunakan Settings -> Pages -> Source: GitHub Actions dan workflow build sudah selesai.';
+            : 'Skrip aplikasi belum selesai dimuat. Muat ulang halaman untuk mencoba lagi.';
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = 'Muat Ulang';
+          btn.style.cssText = 'padding:9px 16px;border:none;border-radius:10px;background:#2563eb;color:#fff;font-size:13.5px;font-weight:700;cursor:pointer;';
+          btn.onclick = function () {
+            window.location.reload();
+          };
           card.appendChild(title);
           card.appendChild(desc);
+          card.appendChild(btn);
           wrap.appendChild(card);
           root.appendChild(wrap);
-        }, 4000);
+        }, 12000);
       })();
     </script>
     <script type="module" src="./src/main.tsx"></script>

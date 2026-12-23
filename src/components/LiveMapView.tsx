@@ -1,15 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { rule } from '../engine/brain';
-import { ADMIN_EMAIL } from '../lib/firebase';
 import {
-  AccessRequestRecord,
-  AccessRequestStatus,
   ActivePlanning,
   CqiNode,
   LabelNode,
   MachineNode,
   PlanSlot,
-  UserRole,
 } from '../types/planning';
 import { syncModalScrollLockFromDom } from '../utils/scrollLock';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -42,26 +38,13 @@ export interface AppUserSummary {
 }
 
 interface LiveMapViewProps {
-  user: AppUserSummary;
-  userRole?: UserRole;
   theme: 'light' | 'dark';
   mapData: FullMapData;
   activePlanning: ActivePlanning | null;
-  isAdmin?: boolean;
-  accessRequests?: AccessRequestRecord[];
-  accessRequestsCounts?: Record<AccessRequestStatus, number>;
-  accessRequestsHasMore?: boolean;
-  accessRequestsLoading?: boolean;
-  accessRequestsLoadingMore?: boolean;
-  accessRequestsError?: string | null;
-  accessReviewBusyId?: string | null;
-  onLoadAccessRequests?: (tab: AccessRequestStatus, refreshCounts?: boolean) => void;
-  onLoadMoreAccessRequests?: () => void;
-  onReviewAccessRequest?: (userId: string, status: 'approved' | 'rejected') => void;
   onUpdateMapData: (next: FullMapData, clearedPlan: boolean) => void;
   onGoToConfig: () => void;
   onToggleTheme: () => void;
-  onSignOut: () => void;
+  onResetLocalData?: () => void;
 }
 
 interface Pt {
@@ -133,26 +116,13 @@ function buildRoundedPath(pts: { x: number; y: number }[], radius = 10): string 
 }
 
 export const LiveMapView: React.FC<LiveMapViewProps> = ({
-  user,
-  userRole,
   theme,
   mapData,
   activePlanning,
-  isAdmin = false,
-  accessRequests = [],
-  accessRequestsCounts = { pending: 0, approved: 0, rejected: 0 },
-  accessRequestsHasMore = false,
-  accessRequestsLoading = false,
-  accessRequestsLoadingMore = false,
-  accessRequestsError = null,
-  accessReviewBusyId = null,
-  onLoadAccessRequests,
-  onLoadMoreAccessRequests,
-  onReviewAccessRequest,
   onUpdateMapData,
   onGoToConfig,
   onToggleTheme,
-  onSignOut,
+  onResetLocalData,
 }) => {
   const [sideOpen, setSideOpen] = useState(false);
   const [editMode, setEditMode] = useState(false);
@@ -162,59 +132,8 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
   );
   const [zoom, setZoom] = useState<number>(0.75);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [adminQueueTab, setAdminQueueTab] = useState<AccessRequestStatus>('pending');
-  const [avatarLoadError, setAvatarLoadError] = useState(false);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [activeLineTab, setActiveLineTab] = useState<string>('LINE A');
-
-  const isVerifiedAdmin = useMemo(
-    () =>
-      Boolean(
-        isAdmin &&
-          user?.emailVerified &&
-          user.email?.trim().toLowerCase() === ADMIN_EMAIL
-      ),
-    [isAdmin, user]
-  );
-
-  const lastLoadedQueueKeyRef = useRef<string>('');
-
-  // Lazy-load admin verification queue once per modal open / tab switch
-  useEffect(() => {
-    if (!settingsOpen || !isVerifiedAdmin) {
-      lastLoadedQueueKeyRef.current = '';
-      return;
-    }
-    const key = adminQueueTab;
-    if (lastLoadedQueueKeyRef.current === key) return;
-    const isInitialOpen = lastLoadedQueueKeyRef.current === '';
-    lastLoadedQueueKeyRef.current = key;
-    onLoadAccessRequests?.(adminQueueTab, isInitialOpen);
-  }, [settingsOpen, isVerifiedAdmin, adminQueueTab, onLoadAccessRequests]);
-
-  const userPhotoUrl = useMemo(
-    () =>
-      user?.photoURL ||
-      user?.providerData?.find((p) => Boolean(p?.photoURL))?.photoURL ||
-      '',
-    [user]
-  );
-
-  const isGoogleLinked = useMemo(
-    () => Boolean(user?.providerData?.some((p) => p.providerId === 'google.com')),
-    [user]
-  );
-
-  useEffect(() => {
-    setAvatarLoadError(false);
-  }, [userPhotoUrl]);
-
-  const pendingAccessCount = accessRequestsCounts.pending;
-  const approvedAccessCount = accessRequestsCounts.approved;
-  const rejectedAccessCount = accessRequestsCounts.rejected;
-  const filteredAccessRequests = useMemo(
-    () => accessRequests.filter((r) => r.status === adminQueueTab),
-    [accessRequests, adminQueueTab]
-  );
 
   const [hudCoords, setHudCoords] = useState('Grid: Siap');
   const [snapDragPos, setSnapDragPos] = useState<{ row: number; col: number } | null>(null);
@@ -1199,14 +1118,6 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
                 <circle cx="12" cy="12" r="3" />
                 <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
               </svg>
-              {!editMode && isVerifiedAdmin && pendingAccessCount > 0 && (
-                <span
-                  className="settings-pending-badge"
-                  title={`${pendingAccessCount} akun menunggu verifikasi admin`}
-                >
-                  {pendingAccessCount > 99 ? '99+' : pendingAccessCount}
-                </span>
-              )}
             </button>
 
             {!editMode && (
@@ -1946,194 +1857,6 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
                 </button>
               </div>
 
-              {/* Profile Info & Logout Button */}
-              {user && (
-                <div className="settings-profile-card">
-                  <div className="settings-profile-left">
-                    <div className="settings-profile-avatar-wrap">
-                      {userPhotoUrl && !avatarLoadError ? (
-                        <img
-                          src={userPhotoUrl}
-                          alt={user.displayName || 'Google Avatar'}
-                          className="settings-profile-img"
-                          referrerPolicy="no-referrer"
-                          onError={() => setAvatarLoadError(true)}
-                        />
-                      ) : (
-                        <div className="settings-profile-avatar-fallback">
-                          {(user.displayName || user.email || 'U')[0].toUpperCase()}
-                        </div>
-                      )}
-                      {isGoogleLinked && (
-                        <span className="settings-google-badge" title="Terhubung dengan Akun Google" aria-hidden="true">
-                          <svg width="11" height="11" viewBox="0 0 48 48">
-                            <path
-                              fill="#EA4335"
-                              d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                            />
-                            <path
-                              fill="#4285F4"
-                              d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                            />
-                            <path
-                              fill="#FBBC05"
-                              d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                            />
-                            <path
-                              fill="#34A853"
-                              d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                            />
-                          </svg>
-                        </span>
-                      )}
-                    </div>
-                    <div className="settings-profile-text">
-                      <div className="settings-profile-name">{user.displayName || 'Operator'}</div>
-                      <div className="settings-profile-email">{user.email}</div>
-                      <div className="settings-profile-role">
-                        Role: {userRole || (isVerifiedAdmin ? 'Admin' : 'Pengawas')}
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn-logout-danger"
-                    onClick={() => {
-                      setSettingsOpen(false);
-                      onSignOut();
-                    }}
-                    title="Keluar dari akun"
-                  >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-                      <polyline points="16 17 21 12 16 7" />
-                      <line x1="21" y1="12" x2="9" y2="12" />
-                    </svg>
-                    <span>Keluar</span>
-                  </button>
-                </div>
-              )}
-
-              {/* Admin Verification Queue strictly for suryadi.k94@gmail.com */}
-              {isVerifiedAdmin && (
-                <div className="settings-admin-section">
-                  <div className="settings-admin-head">
-                    <div className="settings-admin-title">Verifikasi &amp; Daftar Akun</div>
-                    <button
-                      type="button"
-                      className="settings-admin-refresh-btn"
-                      onClick={() => {
-                        lastLoadedQueueKeyRef.current = adminQueueTab;
-                        onLoadAccessRequests?.(adminQueueTab, true);
-                      }}
-                      disabled={accessRequestsLoading}
-                    >
-                      {accessRequestsLoading ? 'Memuat...' : 'Muat Ulang'}
-                    </button>
-                  </div>
-
-                  <div className="settings-admin-tabs" role="tablist" aria-label="Filter verifikasi akun">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={adminQueueTab === 'pending'}
-                      className={`settings-admin-tab ${adminQueueTab === 'pending' ? 'active' : ''}`}
-                      onClick={() => setAdminQueueTab('pending')}
-                    >
-                      Menunggu ({pendingAccessCount})
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={adminQueueTab === 'approved'}
-                      className={`settings-admin-tab ${adminQueueTab === 'approved' ? 'active' : ''}`}
-                      onClick={() => setAdminQueueTab('approved')}
-                    >
-                      Disetujui ({approvedAccessCount})
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={adminQueueTab === 'rejected'}
-                      className={`settings-admin-tab ${adminQueueTab === 'rejected' ? 'active' : ''}`}
-                      onClick={() => setAdminQueueTab('rejected')}
-                    >
-                      Ditolak ({rejectedAccessCount})
-                    </button>
-                  </div>
-
-                  <div className="settings-admin-list">
-                    {accessRequestsError ? (
-                      <div className="settings-admin-empty" style={{ color: '#ef4444' }}>
-                        {accessRequestsError}
-                      </div>
-                    ) : filteredAccessRequests.length === 0 ? (
-                      <div className="settings-admin-empty">
-                        {accessRequestsLoading
-                          ? 'Memuat daftar akun...'
-                          : adminQueueTab === 'pending'
-                          ? 'Belum ada akun yang menunggu verifikasi.'
-                          : adminQueueTab === 'approved'
-                          ? 'Belum ada akun yang disetujui. Akun Google atau Email yang sudah masuk akan tampil di sini.'
-                          : 'Belum ada akun yang ditolak atau dicabut.'}
-                      </div>
-                    ) : (
-                      <>
-                        {filteredAccessRequests.map((req) => {
-                          const busy = accessReviewBusyId === req.userId;
-                          const providerLabel = req.provider === 'google.com' ? 'Google' : 'Email';
-                          return (
-                            <div key={req.userId} className="settings-admin-row">
-                              <div className="settings-admin-user">
-                                <div className="settings-admin-user-name">
-                                  {req.displayName || 'Operator'}
-                                </div>
-                                <div className="settings-admin-user-email">
-                                  {req.email} · {providerLabel} · {req.role || 'Pengawas'}
-                                </div>
-                              </div>
-                              <div className="settings-admin-actions">
-                                {req.status !== 'approved' && (
-                                  <button
-                                    type="button"
-                                    className="settings-admin-btn approve"
-                                    disabled={busy}
-                                    onClick={() => onReviewAccessRequest?.(req.userId, 'approved')}
-                                  >
-                                    {busy ? '...' : 'Setujui'}
-                                  </button>
-                                )}
-                                {req.status !== 'rejected' && (
-                                  <button
-                                    type="button"
-                                    className="settings-admin-btn reject"
-                                    disabled={busy}
-                                    onClick={() => onReviewAccessRequest?.(req.userId, 'rejected')}
-                                  >
-                                    {busy ? '...' : req.status === 'approved' ? 'Cabut' : 'Tolak'}
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                        {accessRequestsHasMore && (
-                          <button
-                            type="button"
-                            className="settings-admin-refresh-btn"
-                            style={{ width: '100%', marginTop: '6px' }}
-                            onClick={onLoadMoreAccessRequests}
-                            disabled={accessRequestsLoadingMore}
-                          >
-                            {accessRequestsLoadingMore ? 'Memuat...' : 'Muat Lebih Banyak'}
-                          </button>
-                        )}
-                      </>
-                    )}
-                  </div>
-                </div>
-              )}
-
               <div className="sheet-menu-stack">
                 <button
                   type="button"
@@ -2172,13 +1895,60 @@ export const LiveMapView: React.FC<LiveMapViewProps> = ({
                   </span>
                   <span className="sheet-menu-meta">Unduh</span>
                 </button>
+                {onResetLocalData && !confirmResetOpen && (
+                  <button
+                    type="button"
+                    className="sheet-menu-btn"
+                    onClick={() => setConfirmResetOpen(true)}
+                  >
+                    <span className="sheet-menu-left">
+                      <span className="sheet-menu-title">Reset Data Lokal</span>
+                      <span className="sheet-menu-desc">Kembalikan denah &amp; manpower ke bawaan</span>
+                    </span>
+                    <span className="sheet-menu-meta">Reset</span>
+                  </button>
+                )}
               </div>
+
+              {onResetLocalData && confirmResetOpen && (
+                <div className="settings-profile-card">
+                  <div className="settings-profile-text">
+                    <div className="settings-profile-name">Reset semua data di browser?</div>
+                    <div className="settings-profile-email">
+                      Denah, manpower, planning &amp; bobot AI kembali ke default.
+                    </div>
+                  </div>
+                  <div className="settings-admin-actions">
+                    <button
+                      type="button"
+                      className="settings-admin-btn"
+                      onClick={() => setConfirmResetOpen(false)}
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-logout-danger"
+                      onClick={() => {
+                        setConfirmResetOpen(false);
+                        setSettingsOpen(false);
+                        onResetLocalData();
+                      }}
+                    >
+                      Ya, Reset
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="sheet-actions-row">
                 <button
                   type="button"
                   className="sheet-btn sheet-btn-secondary"
-                  onClick={() => setSettingsOpen(false)}
+                  onClick={() => {
+                    setConfirmResetOpen(false);
+                    setSettingsOpen(false);
+                  }}
                 >
                   Tutup
                 </button>

@@ -2140,3 +2140,31 @@ html:has(.app-sheet-overlay) body {
   background: #ffffff;
   flex-shrink: 0;
 }
+
+.sync-error-toast {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 9999;
+  max-width: 360px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #b91c1c;
+  color: #ffffff;
+  font-size: 0.81rem;
+  font-weight: 600;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.28);
+}
+
+.sync-error-close {
+  background: transparent;
+  border: none;
+  color: #ffffff;
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px;
+}
