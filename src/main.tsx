@@ -17,16 +17,12 @@ if (import.meta.env.PROD) {
     },
   });
 } else if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  // Remove any leftover dev-sw.js so Vite preview always loads fresh assets
+  // Remove any leftover service workers/caches in dev so Vite preview always loads fresh assets
   navigator.serviceWorker
     .getRegistrations()
     .then((regs) => {
       regs.forEach((reg) => {
-        const scriptUrl =
-          reg.active?.scriptURL || reg.installing?.scriptURL || reg.waiting?.scriptURL || '';
-        if (scriptUrl.includes('dev-sw.js')) {
-          void reg.unregister();
-        }
+        void reg.unregister();
       });
     })
     .catch(() => {});
@@ -35,7 +31,7 @@ if (import.meta.env.PROD) {
       .keys()
       .then((keys) => {
         keys.forEach((k) => {
-          if (k.includes('workbox')) void caches.delete(k);
+          void caches.delete(k);
         });
       })
       .catch(() => {});

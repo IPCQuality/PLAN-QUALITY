@@ -42,7 +42,10 @@ const DEV_MANIFEST = {
 };
 
 const UNREGISTER_DEV_SW_SCRIPT =
-  "self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',(e)=>{e.waitUntil((async()=>{try{const keys=await caches.keys();await Promise.all(keys.map((k)=>caches.delete(k)));}catch{}await self.registration.unregister();})());});";
+  "self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',(e)=>{e.waitUntil((async()=>{try{const keys=await caches.keys();await Promise.all(keys.map((k)=>caches.delete(k)));}catch{}try{await self.clients.claim();}catch{}let clients=[];try{clients=await self.clients.matchAll({type:'window',includeUncontrolled:true});}catch{}try{await self.registration.unregister();}catch{}await Promise.all(clients.map((c)=>{try{return c.navigate(c.url);}catch{return null;}}));})());});";
+
+const DEV_REGISTER_SW_CLEANUP_SCRIPT =
+  "(function(){try{if('serviceWorker'in navigator){navigator.serviceWorker.getRegistrations().then(function(regs){regs.forEach(function(r){r.unregister().catch(function(){});});}).catch(function(){});}if('caches'in window){caches.keys().then(function(keys){keys.forEach(function(k){caches.delete(k).catch(function(){});});}).catch(function(){});}}catch(e){}})();";
 
 async function startServer() {
   const app = express();
@@ -58,23 +61,52 @@ async function startServer() {
     const { createServer: createViteServer } = await import('vite');
 
     // Serve valid manifest in dev preview without registering a stale Workbox dev SW
-    app.get('/manifest.webmanifest', (_req: Request, res: Response) => {
+    app.get(['/manifest.webmanifest', '/pwa/manifest.json'], (_req: Request, res: Response) => {
       res.setHeader('Content-Type', 'application/manifest+json');
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.json(DEV_MANIFEST);
     });
 
-    // Self-unregister any stale dev-sw.js or sw.js cached by older browser sessions (dev mode only)
-    app.get(['/dev-sw.js', '/sw.js'], (_req: Request, res: Response) => {
+    // Self-unregister any stale SW cached by older browser sessions (dev mode only)
+    app.get(
+      ['/dev-sw.js', '/sw.js', '/dev-dist/sw.js', '/dev-dist/dev-sw.js'],
+      (_req: Request, res: Response) => {
+        res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+        res.setHeader('Service-Worker-Allowed', '/');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
+        res.send(UNREGISTER_DEV_SW_SCRIPT);
+      }
+    );
+
+    app.get(
+      ['/registerSW.js', '/dev-dist/registerSW.js'],
+      (_req: Request, res: Response) => {
+        res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.send(DEV_REGISTER_SW_CLEANUP_SCRIPT);
+      }
+    );
+
+    app.get(['/workbox-*.js', '/dev-dist/workbox-*.js'], (_req: Request, res: Response) => {
       res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
-      res.setHeader('Service-Worker-Allowed', '/');
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      res.send(UNREGISTER_DEV_SW_SCRIPT);
+      res.send('/* noop workbox stub in dev */');
     });
 
     app.use((req: Request, res: Response, next) => {
       if (req.path === '/' || req.path === '/index.html') {
-        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        const origSetHeader = res.setHeader.bind(res);
+        res.setHeader = ((name: string, value: number | string | readonly string[]) => {
+          if (name.toLowerCase() === 'cache-control') {
+            return origSetHeader(name, 'no-cache, no-store, must-revalidate');
+          }
+          return origSetHeader(name, value);
+        }) as typeof res.setHeader;
+        origSetHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        origSetHeader('Pragma', 'no-cache');
+        origSetHeader('Expires', '0');
       }
       next();
     });
@@ -84,7 +116,7 @@ async function startServer() {
       appType: 'spa',
     });
 
-    // HMR is disabled in this environment; prevent Vite 8's @vite/client from opening ws://...:24678
+    // HMR is disabled in this environment; prevent Vite's @vite/client from opening ws://...:24678
     app.get('/@vite/client', async (_req: Request, res: Response, next) => {
       try {
         const result = await vite.transformRequest('/@vite/client');
@@ -94,7 +126,9 @@ async function startServer() {
         }
         const patched = result.code
           .replace(/await wsTransport\.connect\(handlers\);/g, 'return;')
-          .replace(/wsTransport\.send\(data\);/g, 'return;');
+          .replace(/wsTransport\.send\(data\);/g, 'return;')
+          .replace(/async function waitForSuccessfulPing\([^)]*\)\s*\{/g, 'async function waitForSuccessfulPing(){return;');
+        res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.send(patched);

@@ -41,6 +41,52 @@
     <div id="root"></div>
     <script>
       (function () {
+        try {
+          var isDevPreview =
+            window.location.hostname.indexOf('ais-dev-') === 0 ||
+            Boolean(document.querySelector('script[src*="/@vite/client"]'));
+          if (isDevPreview && 'serviceWorker' in navigator) {
+            var hadController = Boolean(navigator.serviceWorker.controller);
+            navigator.serviceWorker
+              .getRegistrations()
+              .then(function (regs) {
+                if (!regs || !regs.length) return;
+                Promise.all(
+                  regs.map(function (r) {
+                    return r.unregister().catch(function () {
+                      return false;
+                    });
+                  })
+                ).then(function (results) {
+                  var cleaned = hadController || results.some(Boolean);
+                  if ('caches' in window) {
+                    caches
+                      .keys()
+                      .then(function (keys) {
+                        return Promise.all(
+                          keys.map(function (k) {
+                            return caches.delete(k).catch(function () {
+                              return false;
+                            });
+                          })
+                        );
+                      })
+                      .catch(function () {})
+                      .finally(function () {
+                        if (cleaned && !sessionStorage.getItem('pl_dev_sw_cleaned')) {
+                          sessionStorage.setItem('pl_dev_sw_cleaned', '1');
+                          window.location.reload();
+                        }
+                      });
+                  } else if (cleaned && !sessionStorage.getItem('pl_dev_sw_cleaned')) {
+                    sessionStorage.setItem('pl_dev_sw_cleaned', '1');
+                    window.location.reload();
+                  }
+                });
+              })
+              .catch(function () {});
+          }
+        } catch (e) {}
         var bootErrors = [];
         function recordError(msg) {
           if (msg && bootErrors.indexOf(msg) === -1) bootErrors.push(String(msg));
@@ -51,7 +97,11 @@
             var target = ev && ev.target;
             if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
               var url = target.src || target.href || '';
-              if (url.indexOf('/@vite/client') !== -1 || url.indexOf('/@vite-plugin-pwa/') !== -1) {
+              if (
+                url.indexOf('/@vite/client') !== -1 ||
+                url.indexOf('/@vite-plugin-pwa/') !== -1 ||
+                url.indexOf('/_aistudio-iframe.js') !== -1
+              ) {
                 return;
               }
               if (url.indexOf('/src/main.tsx') !== -1) {

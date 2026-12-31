@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BrainAI,
   formatIndonesianDate,
@@ -14,6 +14,7 @@ import {
   ManpowerRosterStrings,
   PlanSlot,
 } from '../types/planning';
+import { formatPlanSheetName } from '../utils/excelExport';
 import { syncModalScrollLockFromDom } from '../utils/scrollLock';
 import { FullMapData } from './LiveMapView';
 
@@ -239,6 +240,12 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
   const [savingValidation, setSavingValidation] = useState(false);
   const [validationSaved, setValidationSaved] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
+  const [excelExportModalOpen, setExcelExportModalOpen] = useState(false);
+  const [excelExportFeedback, setExcelExportFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const appendExcelInputRef = useRef<HTMLInputElement | null>(null);
 
   const runningMachines = useMemo(
     () => mapData.machines.filter(isRunningMachine),
@@ -1697,12 +1704,19 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
     }
   };
 
-  const handleExportExcel = async () => {
+  const handleOpenExportExcelModal = () => {
+    if (!activePlanning) return;
+    setExcelExportFeedback(null);
+    setExcelExportModalOpen(true);
+  };
+
+  const handleExportExcel = async (existingFile?: File | null) => {
     if (!activePlanning || exportingExcel) return;
     setExportingExcel(true);
+    setExcelExportFeedback(null);
     try {
       const { exportPlanningExcel } = await import('../utils/excelExport');
-      await exportPlanningExcel(
+      const result = await exportPlanningExcel(
         {
           ...activePlanning,
           date: selectedDate,
@@ -1711,11 +1725,34 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
           milStd,
           supportFg,
         },
-        runningMachines
+        runningMachines,
+        { existingFile: existingFile || undefined }
       );
+      setExcelExportFeedback({
+        type: 'success',
+        message: result.appendedToExisting
+          ? `Berhasil menambahkan sheet "${result.sheetName}" ke "${result.fileName}" (Total ${result.totalSheets} sheet).`
+          : `Berhasil membuat "${result.fileName}" dengan 1 sheet "${result.sheetName}".`,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Gagal membaca atau membuat file Excel (.xlsx). Pastikan file yang dipilih valid.';
+      setExcelExportFeedback({
+        type: 'error',
+        message: msg,
+      });
     } finally {
       setExportingExcel(false);
     }
+  };
+
+  const handleAppendExcelFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] || null;
+    e.target.value = '';
+    if (!file) return;
+    void handleExportExcel(file);
   };
 
   const handleShareWhatsApp = () => {
@@ -1746,7 +1783,8 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
     addMpModalOpen ||
     planResetModalOpen ||
     unassignedWarningOpen ||
-    addCqiModalOpen;
+    addCqiModalOpen ||
+    excelExportModalOpen;
 
   useEffect(() => {
     syncModalScrollLockFromDom();
@@ -3445,9 +3483,9 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
               <button
                 type="button"
                 className="bottombar-action-btn is-open-sheet"
-                title="Unduh file Excel (.xlsx) modern berwarna"
+                title="Ekspor file Excel (.xlsx) baru atau lanjutkan file sebelumnya"
                 disabled={exportingExcel}
-                onClick={() => void handleExportExcel()}
+                onClick={handleOpenExportExcelModal}
               >
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -4089,6 +4127,131 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
                     <line x1="5" y1="12" x2="19" y2="12" />
                   </svg>
                   <span>Tambahkan ke Dashboard</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* EXPORT EXCEL (.xlsx) BOTTOM SHEET */}
+      {excelExportModalOpen && (
+        <div
+          className="app-sheet-overlay"
+          role="dialog"
+          aria-modal="true"
+          style={{ zIndex: 2530 }}
+          onClick={() => !exportingExcel && setExcelExportModalOpen(false)}
+        >
+          <div className="app-bottom-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-drag-handle" />
+            <div className="sheet-inner-container">
+              <div className="sheet-header-row">
+                <div>
+                  <h3 className="sheet-title">Ekspor Excel (.xlsx)</h3>
+                  <p className="sheet-subtitle">
+                    Buat file baru (1 sheet {formatPlanSheetName(selectedDate)}) atau lanjutkan file pertama
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="sheet-close-btn"
+                  disabled={exportingExcel}
+                  onClick={() => setExcelExportModalOpen(false)}
+                  aria-label="Tutup"
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                </button>
+              </div>
+
+              <div className="sheet-info-box">
+                <div className="sheet-info-row">
+                  <span className="sheet-info-label">Nama Sheet</span>
+                  <span className="sheet-info-value">{formatPlanSheetName(selectedDate)}</span>
+                </div>
+                <div className="sheet-info-row">
+                  <span className="sheet-info-label">Tanggal &amp; Shift</span>
+                  <span className="sheet-info-value">
+                    {formatIndonesianDate(selectedDate)} · Shift {selectedShift}
+                  </span>
+                </div>
+                <div className="sheet-info-row">
+                  <span className="sheet-info-label">Format</span>
+                  <span className="sheet-info-value">
+                    NO, CQI, LINE, CORE, NON-CORE / (LS), MESIN TERALOKASI
+                  </span>
+                </div>
+              </div>
+
+              <p className="sheet-body-text">
+                Pilih <strong>Lanjutkan File Sebelumnya</strong> lalu pilih file Excel (.xlsx) pertama
+                Anda untuk menambahkan perencanaan ini sebagai sheet baru ({formatPlanSheetName(selectedDate)}) di dalam file yang sama.
+              </p>
+
+              {excelExportFeedback && (
+                <div
+                  className="sheet-info-box"
+                  style={{
+                    borderColor: excelExportFeedback.type === 'success' ? '#10b981' : '#ef4444',
+                    backgroundColor:
+                      excelExportFeedback.type === 'success'
+                        ? 'rgba(16, 185, 129, 0.1)'
+                        : 'rgba(239, 68, 68, 0.1)',
+                    color: excelExportFeedback.type === 'success' ? '#047857' : '#b91c1c',
+                    fontSize: 13,
+                    fontWeight: 600,
+                  }}
+                >
+                  {excelExportFeedback.message}
+                </div>
+              )}
+
+              <input
+                ref={appendExcelInputRef}
+                type="file"
+                accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                style={{ display: 'none' }}
+                onChange={handleAppendExcelFileChange}
+              />
+
+              <div className="sheet-actions-row">
+                <button
+                  type="button"
+                  className="sheet-btn sheet-btn-primary"
+                  disabled={exportingExcel}
+                  onClick={() => void handleExportExcel(null)}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                    <polyline points="14 2 14 8 20 8" />
+                    <line x1="12" y1="18" x2="12" y2="12" />
+                    <line x1="9" y1="15" x2="15" y2="15" />
+                  </svg>
+                  <span>{exportingExcel ? 'Memproses...' : 'Buat File Baru'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="sheet-btn sheet-btn-teal"
+                  disabled={exportingExcel}
+                  onClick={() => appendExcelInputRef.current?.click()}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="17 8 12 3 7 8" />
+                    <line x1="12" y1="3" x2="12" y2="15" />
+                  </svg>
+                  <span>{exportingExcel ? 'Memproses...' : 'Lanjutkan File Sebelumnya'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="sheet-btn sheet-btn-secondary"
+                  disabled={exportingExcel}
+                  onClick={() => setExcelExportModalOpen(false)}
+                >
+                  Tutup
                 </button>
               </div>
             </div>
